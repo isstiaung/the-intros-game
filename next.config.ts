@@ -10,5 +10,9 @@ const nextConfig: NextConfig = {
 
 export default nextConfig
 
-// Gives `next dev` the same bindings (Durable Objects et al) the deployed Worker has.
-initOpenNextCloudflareForDev()
+// Only `next dev` wants the bindings proxy. Calling it during `next build` makes
+// workerd warn that RoomDO isn't exported, because the proxy can't see
+// worker/index.ts — noise from a helper that shouldn't be running then at all.
+if (process.env.NODE_ENV === 'development') {
+  initOpenNextCloudflareForDev()
+}

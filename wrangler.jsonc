@@ -4,7 +4,7 @@
   // Custom entry: it routes /ws/* to the room Durable Object and hands
   // everything else to the OpenNext-generated Next.js handler.
   "main": "worker/index.ts",
-  "compatibility_date": "2025-03-25",
+  "compatibility_date": "2026-08-20",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "assets": {
     "directory": ".open-next/assets",

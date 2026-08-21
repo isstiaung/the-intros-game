@@ -1,9 +1,10 @@
 // The OpenNext-generated Next.js handler. Produced by `opennextjs-cloudflare build`,
 // so it only exists after a build — `next dev` never goes through this file.
 import nextHandler from '../.open-next/worker.js'
-import { RoomDO } from './room'
 
-export { RoomDO }
+// Re-exported directly so wrangler can see the Durable Object class by static
+// analysis at startup, before the entry is bundled.
+export { RoomDO } from './room'
 
 /** /ws/<CODE> is held open by the room's Durable Object; everything else is Next. */
 export default {

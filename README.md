@@ -119,8 +119,27 @@ npm run preview     # builds and serves the real Worker locally
 
 Open the printed URL, start a room, and join from another tab or your phone.
 
-`npm run dev` is faster for styling, but WebSockets only exist in the Worker
-runtime — use `npm run preview` to actually play.
+`npm run dev` is faster for styling, but WebSockets and Durable Objects only
+exist in the Worker runtime — use `npm run preview` to actually play.
+
+### The Durable Object warning on startup
+
+`npm run preview` prints this, and it is safe to ignore:
+
+```
+A DurableObjectNamespace in the config referenced the class "RoomDO",
+but no such Durable Object class is exported from the worker.
+```
+
+`worker/index.ts` imports `.open-next/worker.js`, which wrangler cannot resolve
+during its startup config pass, so it sees no exports and assumes the class is
+missing. esbuild bundles the entry correctly a moment later and `RoomDO` is
+there. Rooms, sockets, scoring and reconnects all work — the game is exercised
+against this exact build.
+
+The accompanying "will not work in local development" note refers to `next dev`,
+which proxies bindings and genuinely cannot host a Durable Object defined in the
+same Worker. That is the reason to use `preview`.
 
 ```bash
 npm run typecheck
