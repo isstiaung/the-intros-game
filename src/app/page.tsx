@@ -3,7 +3,29 @@
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { cleanName, normaliseCode } from '@/game/rules'
+import { LADDER, POINTS_WRONG } from '@/game/rules'
+import { SITE_DESCRIPTION, SITE_NAME, SITE_URL } from '@/lib/site'
 import { readIdentity, writeIdentity } from '@/lib/useRoom'
+
+/** Rich-result data for the one page that is actually meant to be found. */
+const STRUCTURED_DATA = {
+  '@context': 'https://schema.org',
+  '@type': 'WebApplication',
+  name: SITE_NAME,
+  url: SITE_URL,
+  description: SITE_DESCRIPTION,
+  applicationCategory: 'GameApplication',
+  operatingSystem: 'Any',
+  browserRequirements: 'Requires JavaScript and a modern browser',
+  isAccessibleForFree: true,
+  offers: { '@type': 'Offer', price: '0', priceCurrency: 'GBP' },
+  featureList: [
+    'Play with one phone, with everyone’s phones, or remotely',
+    'Vote on the genre, with a host veto',
+    'Buzzers that settle who got in first',
+    `Scoring from ${LADDER[0].points} points down to ${LADDER[LADDER.length - 1].points}, and ${POINTS_WRONG} for a wrong answer`,
+  ],
+}
 
 export default function Landing() {
   const router = useRouter()
@@ -60,6 +82,11 @@ export default function Landing() {
 
   return (
     <main className="shell stack" style={{ gap: '2rem', minHeight: '100dvh', justifyContent: 'center' }}>
+      <script
+        type="application/ld+json"
+        // Static, self-authored object — no user input reaches this.
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(STRUCTURED_DATA) }}
+      />
       <header className="stack center" style={{ gap: '0.75rem' }}>
         <p className="eyebrow">Name it before the intro runs out</p>
         <h1 className="display titlecard" data-text="The Intros Game">

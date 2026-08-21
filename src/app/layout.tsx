@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next'
 import { Bungee, Space_Grotesk, Space_Mono } from 'next/font/google'
+import { SITE_DESCRIPTION, SITE_NAME, SITE_TAGLINE, SITE_URL } from '@/lib/site'
 import './globals.css'
 
 // Bungee is a signage face: loud by nature, so it is rationed to title cards,
@@ -9,8 +10,41 @@ const body = Space_Grotesk({ subsets: ['latin'], variable: '--font-body', displa
 const mono = Space_Mono({ weight: ['400', '700'], subsets: ['latin'], variable: '--font-mono', display: 'swap' })
 
 export const metadata: Metadata = {
-  title: 'The Intros Game',
-  description: 'Name the song before the intro runs out. A party music quiz for a room full of people.',
+  metadataBase: new URL(SITE_URL),
+  title: {
+    default: `${SITE_NAME} — ${SITE_TAGLINE}`,
+    template: `%s · ${SITE_NAME}`,
+  },
+  description: SITE_DESCRIPTION,
+  applicationName: SITE_NAME,
+  keywords: [
+    'music quiz', 'party game', 'name that tune', 'guess the song',
+    'intros round', 'buzzer game', 'pub quiz', 'music trivia', 'drinking game',
+  ],
+  authors: [{ name: SITE_NAME }],
+  category: 'games',
+  alternates: { canonical: '/' },
+  openGraph: {
+    type: 'website',
+    locale: 'en_GB',
+    url: SITE_URL,
+    siteName: SITE_NAME,
+    title: `${SITE_NAME} — ${SITE_TAGLINE}`,
+    description: SITE_DESCRIPTION,
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: `${SITE_NAME} — ${SITE_TAGLINE}`,
+    description: SITE_DESCRIPTION,
+  },
+  robots: {
+    index: true,
+    follow: true,
+    googleBot: { index: true, follow: true, 'max-image-preview': 'large' },
+  },
+  // Lets a phone run the buzzer full-bleed once it is saved to the home screen.
+  appleWebApp: { capable: true, title: 'Intros', statusBarStyle: 'black-translucent' },
+  formatDetection: { telephone: false, email: false, address: false },
 }
 
 export const viewport: Viewport = {

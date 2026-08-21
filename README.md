@@ -97,6 +97,19 @@ src/app/play/[code]/  the phone surface
 The answer is withheld server-side: players receive no track metadata until the
 reveal, and in Down the Line they get the audio URL *without* the title.
 
+## Branding and SEO
+
+The mark is the record with its clock arc — `src/app/icon.svg`, with a
+multi-size `favicon.ico`, a 180px `apple-icon.png` and a 1200×630
+`opengraph-image.png` beside it. Regenerate them from the SVG if the palette
+ever moves.
+
+Metadata lives in `src/app/layout.tsx`, with `manifest.ts`, `robots.ts` and
+`sitemap.ts` alongside. Room URLs carry `noindex, nofollow` via their own
+layouts and are disallowed in `robots.txt`: they are private and last one party.
+The landing page is the only indexable route and carries `WebApplication`
+JSON-LD. The manifest makes "Add to Home Screen" open the buzzer full-bleed.
+
 ## Running it
 
 ```bash
@@ -121,6 +134,11 @@ dashboard and set:
 
 - **Build command:** `npx opennextjs-cloudflare build`
 - **Deploy command:** `npx wrangler deploy`
+
+Set **`NEXT_PUBLIC_SITE_URL`** to the deployed origin (Settings → Variables).
+Canonical URLs, the sitemap and the social-card URL are built from it, and
+without it they fall back to `localhost`, which crawlers and link unfurlers
+will not follow. See `.env.example`.
 
 The Durable Object migration in `wrangler.jsonc` applies on first deploy. It uses
 SQLite-backed Durable Objects, which are available on the Workers free plan.
