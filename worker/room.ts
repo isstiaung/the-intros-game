@@ -1,0 +1,521 @@
+import { DurableObject } from 'cloudflare:workers'
+import type {
+  ClientMessage, ClipState, GenreOption, Phase, Player, RoomView, RoundState, ServerMessage, Track,
+} from '../src/game/types'
+import { GENRE_BY_ID, toOption } from '../src/game/genres'
+import {
+  MAX_PLAYERS, POINTS_WRONG, ROUNDS_PER_GAME, cleanName, clipMsAtStage, isLastRung, pointsAtStage,
+  type Mode,
+} from '../src/game/rules'
+import { buildQueue } from '../src/lib/itunes'
+
+/** Rooms are ephemeral: an idle one evicts itself rather than lingering. */
+const IDLE_EVICT_MS = 6 * 60 * 60 * 1000
+
+interface RoomState {
+  code: string
+  mode: Mode
+  phase: Phase
+  hostId: string | null
+  players: Player[]
+  genreOptions: GenreOption[]
+  votes: Record<string, string>
+  voteClosed: boolean
+  chosenGenreId: string | null
+  queue: Track[]
+  round: RoundState | null
+  error: string | null
+}
+
+interface Session {
+  playerId: string
+  isHost: boolean
+}
+
+function freshState(code: string): RoomState {
+  return {
+    code,
+    mode: 'one-phone',
+    phase: 'lobby',
+    hostId: null,
+    players: [],
+    genreOptions: [],
+    votes: {},
+    voteClosed: false,
+    chosenGenreId: null,
+    queue: [],
+    round: null,
+    error: null,
+  }
+}
+
+const cuedClip = (stage: number): ClipState => ({
+  status: 'cued',
+  elapsedMs: 0,
+  since: Date.now(),
+  limitMs: clipMsAtStage(stage),
+})
+
+/** Elapsed clip time right now, clamped to this rung's limit. */
+function elapsedNow(clip: ClipState): number {
+  const raw = clip.status === 'playing' ? clip.elapsedMs + (Date.now() - clip.since) : clip.elapsedMs
+  return Math.max(0, Math.min(raw, clip.limitMs))
+}
+
+export class RoomDO extends DurableObject {
+  private state!: RoomState
+  private loading = false
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env)
+    // Hibernation wipes memory, so rehydrate before serving anything.
+    ctx.blockConcurrencyWhile(async () => {
+      this.state = (await ctx.storage.get<RoomState>('state')) ?? freshState('----')
+    })
+  }
+
+  private async save() {
+    await this.ctx.storage.put('state', this.state)
+    await this.ctx.storage.setAlarm(Date.now() + IDLE_EVICT_MS)
+  }
+
+  async alarm() {
+    await this.ctx.storage.deleteAll()
+    for (const ws of this.ctx.getWebSockets()) {
+      ws.close(1000, 'room expired')
+    }
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url)
+
+    if (url.pathname.endsWith('/exists')) {
+      return Response.json({ exists: this.state.hostId !== null || this.state.players.length > 0 })
+    }
+
+    if (url.pathname.endsWith('/create')) {
+      const code = url.searchParams.get('code') ?? '----'
+      if (this.state.hostId === null && this.state.players.length === 0) {
+        this.state = freshState(code)
+        await this.save()
+      }
+      return Response.json({ code: this.state.code })
+    }
+
+    if (request.headers.get('Upgrade') !== 'websocket') {
+      return new Response('expected websocket', { status: 426 })
+    }
+
+    const pair = new WebSocketPair()
+    this.ctx.acceptWebSocket(pair[1])
+    return new Response(null, { status: 101, webSocket: pair[0] })
+  }
+
+  /* ------------------------------------------------------------------ */
+
+  async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
+    if (typeof raw !== 'string') return
+    let msg: ClientMessage
+    try {
+      msg = JSON.parse(raw)
+    } catch {
+      return
+    }
+
+    // The clock probe must answer even before the socket has an identity.
+    if (msg.t === 'ping') {
+      this.send(ws, { t: 'pong', sent: msg.sent, now: Date.now() })
+      return
+    }
+
+    if (msg.t === 'hello') {
+      await this.onHello(ws, msg)
+      return
+    }
+
+    const session = this.session(ws)
+    if (!session) return
+
+    await this.onMessage(session, msg)
+  }
+
+  webSocketClose(ws: WebSocket) {
+    this.markPresence(ws, false)
+  }
+
+  webSocketError(ws: WebSocket) {
+    this.markPresence(ws, false)
+  }
+
+  private markPresence(ws: WebSocket, connected: boolean) {
+    const session = this.session(ws)
+    if (!session) return
+    const player = this.state.players.find((p) => p.id === session.playerId)
+    if (!player || player.connected === connected) return
+    player.connected = connected
+    void this.save()
+    this.broadcast()
+  }
+
+  private session(ws: WebSocket): Session | null {
+    try {
+      return (ws.deserializeAttachment() as Session) ?? null
+    } catch {
+      return null
+    }
+  }
+
+  private send(ws: WebSocket, msg: ServerMessage) {
+    try {
+      ws.send(JSON.stringify(msg))
+    } catch {
+      /* socket already gone */
+    }
+  }
+
+  /* ------------------------------------------------------------------ */
+
+  private async onHello(ws: WebSocket, msg: Extract<ClientMessage, { t: 'hello' }>) {
+    const name = cleanName(msg.name) || 'Player'
+    let player = msg.playerId ? this.state.players.find((p) => p.id === msg.playerId) : undefined
+
+    // A returning host reclaims the room even if their roster entry is gone.
+    const isReturningHost = Boolean(msg.playerId && this.state.hostId === msg.playerId)
+
+    if (!player) {
+      if (!isReturningHost && this.state.players.filter((p) => p.claimed).length >= MAX_PLAYERS) {
+        this.send(ws, { t: 'error', message: 'This room is full.' })
+        return
+      }
+      player = {
+        id: msg.playerId ?? crypto.randomUUID(),
+        name,
+        score: 0,
+        claimed: true,
+        connected: true,
+      }
+      this.state.players.push(player)
+    } else {
+      player.connected = true
+      player.claimed = true
+      if (name && name !== 'Player') player.name = name
+    }
+
+    if (this.state.hostId === null && msg.asHost) this.state.hostId = player.id
+
+    const session: Session = { playerId: player.id, isHost: this.state.hostId === player.id }
+    ws.serializeAttachment(session)
+
+    this.send(ws, { t: 'identity', playerId: player.id, isHost: session.isHost })
+    await this.save()
+    this.broadcast()
+  }
+
+  private async onMessage(session: Session, msg: ClientMessage) {
+    const isHost = this.state.hostId === session.playerId
+    const s = this.state
+
+    switch (msg.t) {
+      /* ---- host: room setup ---- */
+      case 'setMode': {
+        if (!isHost) return
+        s.mode = msg.mode
+        // Voting is meaningless with no player devices; hand the pick to the host.
+        if (msg.mode === 'one-phone' && s.phase === 'genre') {
+          s.voteClosed = true
+        }
+        break
+      }
+      case 'addRoster': {
+        if (!isHost) return
+        const name = cleanName(msg.name)
+        if (!name || s.players.length >= MAX_PLAYERS) return
+        s.players.push({ id: crypto.randomUUID(), name, score: 0, claimed: false, connected: false })
+        break
+      }
+      case 'claim': {
+        const target = s.players.find((p) => p.id === msg.playerId)
+        if (!target || target.claimed) return
+        const mine = s.players.find((p) => p.id === session.playerId)
+        if (!mine) return
+        // Absorb the roster entry's score, then drop the duplicate.
+        target.claimed = true
+        target.connected = true
+        target.score += mine.score
+        s.players = s.players.filter((p) => p.id !== mine.id)
+        if (s.hostId === mine.id) s.hostId = target.id
+        break
+      }
+      case 'removePlayer': {
+        if (!isHost || msg.playerId === s.hostId) return
+        s.players = s.players.filter((p) => p.id !== msg.playerId)
+        delete s.votes[msg.playerId]
+        break
+      }
+
+      /* ---- genre ---- */
+      case 'nominateGenres': {
+        if (!isHost) return
+        s.genreOptions = msg.genreIds
+          .map((id) => GENRE_BY_ID.get(id))
+          .filter((g): g is NonNullable<typeof g> => Boolean(g))
+          .map(toOption)
+        s.votes = {}
+        s.voteClosed = false
+        s.chosenGenreId = null
+        s.phase = 'genre'
+        break
+      }
+      case 'vote': {
+        if (s.phase !== 'genre' || s.voteClosed) return
+        if (!s.genreOptions.some((g) => g.id === msg.genreId)) return
+        s.votes[session.playerId] = msg.genreId
+        break
+      }
+      case 'closeVote': {
+        if (!isHost) return
+        s.voteClosed = true
+        break
+      }
+      case 'chooseGenre': {
+        // The host's veto: they settle it regardless of the tally.
+        if (!isHost || !GENRE_BY_ID.has(msg.genreId)) return
+        s.chosenGenreId = msg.genreId
+        s.voteClosed = true
+        break
+      }
+
+      /* ---- play ---- */
+      case 'start': {
+        if (!isHost || !s.chosenGenreId || this.loading) return
+        await this.loadQueue(s.chosenGenreId)
+        return
+      }
+      case 'play': {
+        if (!isHost || !s.round) return
+        const clip = s.round.clip
+        if (clip.status === 'ended') return
+        clip.elapsedMs = elapsedNow(clip)
+        clip.since = Date.now()
+        clip.status = 'playing'
+        break
+      }
+      case 'pause': {
+        if (!isHost || !s.round) return
+        this.freezeClip()
+        break
+      }
+      case 'clipEnded': {
+        if (!s.round) return
+        const clip = s.round.clip
+        clip.elapsedMs = clip.limitMs
+        clip.since = Date.now()
+        clip.status = 'ended'
+        break
+      }
+      case 'extend': {
+        if (!isHost || !s.round || isLastRung(s.round.stage)) return
+        s.round.stage += 1
+        s.round.clip = cuedClip(s.round.stage)
+        // A longer clue is a fresh shot for everyone, including the wrong guessers.
+        s.round.lockedOut = []
+        break
+      }
+
+      /* ---- guessing ---- */
+      case 'buzz': {
+        if (s.mode === 'one-phone' || !s.round || s.phase !== 'round') return
+        const round = s.round
+        if (round.winnerId) return
+        if (round.lockedOut.includes(session.playerId)) return
+        if (round.buzzes.some((b) => b.playerId === session.playerId && b.verdict === 'pending')) return
+        if (round.clip.status !== 'playing') return
+
+        const atMs = elapsedNow(round.clip)
+        this.freezeClip()
+        round.buzzes.push({ playerId: session.playerId, atMs, at: Date.now(), verdict: 'pending' })
+
+        const who = s.players.find((p) => p.id === session.playerId)
+        this.broadcastRaw({ t: 'buzz', playerId: session.playerId, name: who?.name ?? 'Someone' })
+        break
+      }
+      case 'judge': {
+        if (!isHost || !s.round) return
+        const buzz = [...s.round.buzzes].reverse().find((b) => b.playerId === msg.playerId && b.verdict === 'pending')
+        if (!buzz) return
+        buzz.verdict = msg.correct ? 'correct' : 'wrong'
+        this.applyScore(msg.playerId, msg.correct)
+        break
+      }
+      case 'award': {
+        if (!isHost || !s.round) return
+        this.applyScore(msg.playerId, true)
+        break
+      }
+      case 'dock': {
+        if (!isHost || !s.round) return
+        this.applyScore(msg.playerId, false)
+        break
+      }
+
+      /* ---- round flow ---- */
+      case 'reveal': {
+        if (!isHost || !s.round) return
+        this.freezeClip()
+        s.phase = 'reveal'
+        break
+      }
+      case 'next': {
+        if (!isHost || !s.round) return
+        const next = s.round.index + 1
+        if (next >= Math.min(s.queue.length, ROUNDS_PER_GAME)) {
+          s.phase = 'finished'
+          s.round = null
+        } else {
+          s.round = this.newRound(next)
+          s.phase = 'round'
+        }
+        break
+      }
+      case 'restart': {
+        if (!isHost) return
+        for (const p of s.players) p.score = 0
+        s.phase = 'lobby'
+        s.round = null
+        s.queue = []
+        s.genreOptions = []
+        s.votes = {}
+        s.voteClosed = false
+        s.chosenGenreId = null
+        s.error = null
+        break
+      }
+    }
+
+    await this.save()
+    this.broadcast()
+  }
+
+  /* ------------------------------------------------------------------ */
+
+  private freezeClip() {
+    const round = this.state.round
+    if (!round || round.clip.status !== 'playing') return
+    round.clip.elapsedMs = elapsedNow(round.clip)
+    round.clip.since = Date.now()
+    round.clip.status = 'paused'
+  }
+
+  private applyScore(playerId: string, correct: boolean) {
+    const round = this.state.round
+    const player = this.state.players.find((p) => p.id === playerId)
+    if (!round || !player) return
+
+    if (correct) {
+      const points = pointsAtStage(round.stage)
+      player.score += points
+      round.winnerId = playerId
+      round.awarded = points
+      this.freezeClip()
+      this.state.phase = 'reveal'
+    } else {
+      player.score += POINTS_WRONG
+      if (!round.lockedOut.includes(playerId)) round.lockedOut.push(playerId)
+    }
+  }
+
+  private newRound(index: number): RoundState {
+    return {
+      index,
+      stage: 0,
+      clip: cuedClip(0),
+      buzzes: [],
+      lockedOut: [],
+      winnerId: null,
+      awarded: null,
+    }
+  }
+
+  private async loadQueue(genreId: string) {
+    const genre = GENRE_BY_ID.get(genreId)
+    if (!genre) return
+
+    this.loading = true
+    this.state.phase = 'loading'
+    this.state.error = null
+    await this.save()
+    this.broadcast()
+
+    try {
+      const queue = await buildQueue(genre, ROUNDS_PER_GAME)
+      if (queue.length < 5) throw new Error('too few tracks')
+      this.state.queue = queue
+      this.state.round = this.newRound(0)
+      this.state.phase = 'round'
+    } catch {
+      this.state.error = "Couldn't build a queue for that genre. Pick another and try again."
+      this.state.phase = 'genre'
+    } finally {
+      this.loading = false
+      await this.save()
+      this.broadcast()
+    }
+  }
+
+  /* ------------------------------------------------------------------ */
+
+  private viewFor(session: Session): RoomView {
+    const s = this.state
+    const isHost = s.hostId === session.playerId
+    const round = s.round
+    const track = round ? (s.queue[round.index] ?? null) : null
+
+    const voteCounts: Record<string, number> = {}
+    for (const option of s.genreOptions) voteCounts[option.id] = 0
+    for (const genreId of Object.values(s.votes)) {
+      if (genreId in voteCounts) voteCounts[genreId] += 1
+    }
+
+    const chosen = s.chosenGenreId ? GENRE_BY_ID.get(s.chosenGenreId) : null
+    const revealed = s.phase === 'reveal' || s.phase === 'finished' ? track : null
+
+    return {
+      code: s.code,
+      mode: s.mode,
+      phase: s.phase,
+      players: s.players,
+      you: { id: session.playerId, isHost },
+      hostId: s.hostId ?? '',
+      genreOptions: s.genreOptions,
+      // Tallies are public; who voted for what never is.
+      voteCounts: s.voteClosed || isHost ? voteCounts : {},
+      yourVote: s.votes[session.playerId] ?? null,
+      votesIn: Object.keys(s.votes).length,
+      voteClosed: s.voteClosed,
+      chosenGenre: chosen ? toOption(chosen) : null,
+      round,
+      totalRounds: Math.min(s.queue.length || ROUNDS_PER_GAME, ROUNDS_PER_GAME),
+      // The host needs the answer in hand to judge; players must not see it.
+      track: isHost ? track : revealed,
+      // Down the Line plays on every device, so players get the audio URL but
+      // never the title that goes with it.
+      clipUrl:
+        isHost || (s.mode === 'down-the-line' && s.phase === 'round') ? (track?.previewUrl ?? null) : null,
+      revealed,
+      error: s.error,
+      serverNow: Date.now(),
+    }
+  }
+
+  private broadcast() {
+    for (const ws of this.ctx.getWebSockets()) {
+      const session = this.session(ws)
+      if (!session) continue
+      this.send(ws, { t: 'state', view: this.viewFor(session) })
+    }
+  }
+
+  private broadcastRaw(msg: ServerMessage) {
+    for (const ws of this.ctx.getWebSockets()) this.send(ws, msg)
+  }
+}

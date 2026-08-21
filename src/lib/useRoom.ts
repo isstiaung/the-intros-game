@@ -1,0 +1,149 @@
+'use client'
+
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { ClientMessage, RoomView, ServerMessage } from '@/game/types'
+
+const IDENTITY_KEY = 'intros:identity'
+
+export interface Identity {
+  playerId: string | null
+  name: string
+}
+
+export function readIdentity(): Identity {
+  if (typeof window === 'undefined') return { playerId: null, name: '' }
+  try {
+    const raw = window.localStorage.getItem(IDENTITY_KEY)
+    if (!raw) return { playerId: null, name: '' }
+    const parsed = JSON.parse(raw) as Partial<Identity>
+    return { playerId: parsed.playerId ?? null, name: parsed.name ?? '' }
+  } catch {
+    return { playerId: null, name: '' }
+  }
+}
+
+export function writeIdentity(identity: Identity) {
+  try {
+    window.localStorage.setItem(IDENTITY_KEY, JSON.stringify(identity))
+  } catch {
+    /* private mode, or storage disabled — the session still works, it just won't resume */
+  }
+}
+
+export type Status = 'connecting' | 'live' | 'lost'
+
+interface Options {
+  code: string
+  name: string
+  asHost: boolean
+  /** Fires when anyone buzzes, for the flash and the noise. */
+  onBuzz?: (name: string, playerId: string) => void
+  enabled?: boolean
+}
+
+export function useRoom({ code, name, asHost, onBuzz, enabled = true }: Options) {
+  const [view, setView] = useState<RoomView | null>(null)
+  const [status, setStatus] = useState<Status>('connecting')
+  const [error, setError] = useState<string | null>(null)
+
+  const socketRef = useRef<WebSocket | null>(null)
+  const offsetRef = useRef(0)
+  const samplesRef = useRef<number[]>([])
+  const buzzRef = useRef(onBuzz)
+  const nameRef = useRef(name)
+  const retryRef = useRef(0)
+  const closedRef = useRef(false)
+
+  buzzRef.current = onBuzz
+  nameRef.current = name
+
+  const send = useCallback((msg: ClientMessage) => {
+    const ws = socketRef.current
+    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg))
+  }, [])
+
+  /** Server clock estimate, so every device places the clip at the same point. */
+  const serverNow = useCallback(() => Date.now() + offsetRef.current, [])
+
+  useEffect(() => {
+    if (!enabled || !code) return
+    closedRef.current = false
+    let ws: WebSocket | null = null
+    let pingTimer: ReturnType<typeof setInterval> | undefined
+    let retryTimer: ReturnType<typeof setTimeout> | undefined
+
+    const connect = () => {
+      if (closedRef.current) return
+      setStatus((s) => (s === 'live' ? s : 'connecting'))
+
+      const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws'
+      ws = new WebSocket(`${scheme}://${window.location.host}/ws/${code}`)
+      socketRef.current = ws
+
+      ws.onopen = () => {
+        retryRef.current = 0
+        setStatus('live')
+        const identity = readIdentity()
+        send({ t: 'hello', playerId: identity.playerId, name: nameRef.current || identity.name, asHost })
+        send({ t: 'ping', sent: Date.now() })
+        pingTimer = setInterval(() => send({ t: 'ping', sent: Date.now() }), 10_000)
+      }
+
+      ws.onmessage = (event) => {
+        let msg: ServerMessage
+        try {
+          msg = JSON.parse(event.data as string)
+        } catch {
+          return
+        }
+
+        switch (msg.t) {
+          case 'state':
+            setView(msg.view)
+            break
+          case 'identity':
+            writeIdentity({ playerId: msg.playerId, name: nameRef.current })
+            break
+          case 'pong': {
+            // Offset from a round trip, smoothed by median to shrug off one bad sample.
+            const rtt = Date.now() - msg.sent
+            const offset = msg.now - (msg.sent + rtt / 2)
+            const samples = [...samplesRef.current, offset].slice(-7)
+            samplesRef.current = samples
+            offsetRef.current = [...samples].sort((a, b) => a - b)[Math.floor(samples.length / 2)]
+            break
+          }
+          case 'buzz':
+            buzzRef.current?.(msg.name, msg.playerId)
+            break
+          case 'error':
+            setError(msg.message)
+            break
+        }
+      }
+
+      ws.onclose = () => {
+        clearInterval(pingTimer)
+        if (closedRef.current) return
+        setStatus('lost')
+        // Back off, but stay twitchy enough that a phone waking up rejoins fast.
+        const wait = Math.min(500 * 2 ** retryRef.current++, 8_000)
+        retryTimer = setTimeout(connect, wait)
+      }
+
+      ws.onerror = () => ws?.close()
+    }
+
+    connect()
+
+    return () => {
+      closedRef.current = true
+      clearInterval(pingTimer)
+      clearTimeout(retryTimer)
+      ws?.close()
+      socketRef.current = null
+    }
+  }, [code, asHost, enabled, send])
+
+  return { view, status, error, send, serverNow }
+}

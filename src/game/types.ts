@@ -1,0 +1,133 @@
+import type { Mode } from './rules'
+
+export type Phase =
+  | 'lobby'
+  | 'genre'    // host picks (One Phone) or the room votes (Buzzers / Down the Line)
+  | 'loading'  // building the queue
+  | 'round'    // clip cued or playing, guesses live
+  | 'reveal'   // track shown, points settled
+  | 'finished'
+
+export type Verdict = 'pending' | 'correct' | 'wrong'
+
+export interface Player {
+  id: string
+  name: string
+  score: number
+  /** False for roster names the host typed in One Phone mode that nobody has claimed. */
+  claimed: boolean
+  connected: boolean
+}
+
+export interface Buzz {
+  playerId: string
+  /** Milliseconds into the clip when they hit it. */
+  atMs: number
+  /** Server epoch ms, used only to order buzzes that land in the same tick. */
+  at: number
+  verdict: Verdict
+}
+
+export interface Track {
+  id: string
+  name: string
+  artist: string
+  album: string
+  artwork: string | null
+  year: string | null
+  /** Apple's 30-second preview, played straight from their CDN. Never re-hosted. */
+  previewUrl: string
+}
+
+/** Authoritative clip clock. Every client derives its countdown from this. */
+export interface ClipState {
+  status: 'cued' | 'playing' | 'paused' | 'ended'
+  /** Milliseconds already elapsed as of `since`. */
+  elapsedMs: number
+  /** Server epoch ms when the status last changed. */
+  since: number
+  /** Hard stop for this rung of the ladder. */
+  limitMs: number
+}
+
+export interface GenreOption {
+  id: string
+  label: string
+  emoji: string
+}
+
+export interface RoundState {
+  index: number
+  stage: number
+  clip: ClipState
+  buzzes: Buzz[]
+  /** Players who have already guessed wrong this round and are out of it. */
+  lockedOut: string[]
+  winnerId: string | null
+  awarded: number | null
+}
+
+/** What a client is sent. The track is withheld from players until the reveal. */
+export interface RoomView {
+  code: string
+  mode: Mode
+  phase: Phase
+  players: Player[]
+  you: { id: string; isHost: boolean }
+  hostId: string
+
+  genreOptions: GenreOption[]
+  /** Tallies only, until the vote closes. Nobody sees who voted for what. */
+  voteCounts: Record<string, number>
+  yourVote: string | null
+  votesIn: number
+  voteClosed: boolean
+  chosenGenre: GenreOption | null
+
+  round: RoundState | null
+  totalRounds: number
+  /** Populated for the host always; for players only once revealed. */
+  track: Track | null
+  /**
+   * The audio alone, with no identifying metadata. Down the Line players need
+   * this to play the clip on their own device without being handed the answer.
+   */
+  clipUrl: string | null
+  /** Set on reveal so players can see what they missed. */
+  revealed: Track | null
+  error: string | null
+  serverNow: number
+}
+
+/* ---- wire protocol ---- */
+
+export type ClientMessage =
+  | { t: 'hello'; playerId: string | null; name: string; asHost: boolean }
+  | { t: 'ping'; sent: number }
+  | { t: 'setMode'; mode: Mode }
+  | { t: 'addRoster'; name: string }
+  | { t: 'claim'; playerId: string }
+  | { t: 'removePlayer'; playerId: string }
+  | { t: 'nominateGenres'; genreIds: string[] }
+  | { t: 'vote'; genreId: string }
+  | { t: 'closeVote' }
+  | { t: 'chooseGenre'; genreId: string }
+  | { t: 'start' }
+  | { t: 'play' }
+  | { t: 'pause' }
+  | { t: 'clipEnded' }
+  | { t: 'extend' }
+  | { t: 'buzz' }
+  | { t: 'judge'; playerId: string; correct: boolean }
+  | { t: 'award'; playerId: string }
+  | { t: 'dock'; playerId: string }
+  | { t: 'reveal' }
+  | { t: 'next' }
+  | { t: 'restart' }
+
+export type ServerMessage =
+  | { t: 'state'; view: RoomView }
+  | { t: 'pong'; sent: number; now: number }
+  | { t: 'buzz'; playerId: string; name: string }
+  | { t: 'identity'; playerId: string; isHost: boolean }
+  | { t: 'error'; message: string }
