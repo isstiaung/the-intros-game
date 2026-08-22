@@ -10,7 +10,27 @@ const STORE = 'intros:spotify'
 const VERIFIER = 'intros:spotify:verifier'
 const RETURN_TO = 'intros:spotify:return'
 
-export const CLIENT_ID = process.env.NEXT_PUBLIC_SPOTIFY_CLIENT_ID ?? ''
+/**
+ * The client ID is handed down from the server at render time rather than
+ * inlined at build time.
+ *
+ * NEXT_PUBLIC_* is baked into the bundle when Next compiles, so a value set as a
+ * deployment variable never reaches the browser — and this one is needed after
+ * hydration, when someone clicks Link Spotify. Reading it at runtime means the
+ * ID can be changed from the dashboard without a rebuild. It is a public value;
+ * PKCE means there is no secret to protect.
+ */
+let runtimeClientId: string | null = null
+
+export function setClientId(id: string) {
+  if (id) runtimeClientId = id
+}
+
+export function getClientId(): string {
+  // On the server process.env works directly; in the browser it only holds a
+  // value when one was present at build time (local .env.local, say).
+  return runtimeClientId ?? process.env.NEXT_PUBLIC_SPOTIFY_CLIENT_ID ?? ''
+}
 
 interface StoredAuth {
   accessToken: string
@@ -57,7 +77,7 @@ export async function beginLogin(returnTo: string) {
   sessionStorage.setItem(RETURN_TO, returnTo)
 
   const params = new URLSearchParams({
-    client_id: CLIENT_ID,
+    client_id: getClientId(),
     response_type: 'code',
     redirect_uri: redirectUri(),
     scope: SPOTIFY_SCOPES,
@@ -76,7 +96,7 @@ export async function completeLogin(code: string): Promise<string> {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
-      client_id: CLIENT_ID,
+      client_id: getClientId(),
       grant_type: 'authorization_code',
       code,
       redirect_uri: redirectUri(),
@@ -132,7 +152,7 @@ export async function getToken(): Promise<string | null> {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
-      client_id: CLIENT_ID,
+      client_id: getClientId(),
       grant_type: 'refresh_token',
       refresh_token: auth.refreshToken,
     }),

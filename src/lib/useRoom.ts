@@ -69,7 +69,7 @@ export function useRoom({ code, name, asHost, onBuzz, enabled = true }: Options)
     if (!enabled || !code) return
     closedRef.current = false
     let ws: WebSocket | null = null
-    let pingTimer: ReturnType<typeof setInterval> | undefined
+    let pingTimer: ReturnType<typeof setTimeout> | undefined
     let retryTimer: ReturnType<typeof setTimeout> | undefined
 
     const connect = () => {
@@ -85,8 +85,20 @@ export function useRoom({ code, name, asHost, onBuzz, enabled = true }: Options)
         setStatus('live')
         const identity = readIdentity()
         send({ t: 'hello', playerId: identity.playerId, name: nameRef.current || identity.name, asHost })
+        // Sample fast until the clock offset settles, then drop to a slow
+        // keepalive. Every ping is a billable request and wakes the room from
+        // hibernation, so a steady 10s drum was pure waste once synced.
         send({ t: 'ping', sent: Date.now() })
-        pingTimer = setInterval(() => send({ t: 'ping', sent: Date.now() }), 10_000)
+        let sent = 1
+        const schedule = () => {
+          const converged = sent >= 5
+          pingTimer = setTimeout(() => {
+            send({ t: 'ping', sent: Date.now() })
+            sent += 1
+            schedule()
+          }, converged ? 30_000 : 1_500)
+        }
+        schedule()
       }
 
       ws.onmessage = (event) => {
@@ -123,7 +135,7 @@ export function useRoom({ code, name, asHost, onBuzz, enabled = true }: Options)
       }
 
       ws.onclose = () => {
-        clearInterval(pingTimer)
+        clearTimeout(pingTimer)
         if (closedRef.current) return
         setStatus('lost')
         // Back off, but stay twitchy enough that a phone waking up rejoins fast.
@@ -138,7 +150,7 @@ export function useRoom({ code, name, asHost, onBuzz, enabled = true }: Options)
 
     return () => {
       closedRef.current = true
-      clearInterval(pingTimer)
+      clearTimeout(pingTimer)
       clearTimeout(retryTimer)
       ws?.close()
       socketRef.current = null

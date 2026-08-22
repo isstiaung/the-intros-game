@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from 'next'
 import { Bungee, Space_Grotesk, Space_Mono } from 'next/font/google'
 import { SITE_DESCRIPTION, SITE_NAME, SITE_TAGLINE, SITE_URL } from '@/lib/site'
+import { SpotifyConfig } from '@/components/SpotifyConfig'
 import './globals.css'
 
 // Bungee is a signage face: loud by nature, so it is rationed to title cards,
@@ -58,7 +59,12 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className={`${display.variable} ${body.variable} ${mono.variable}`}>
-      <body>{children}</body>
+      <body>
+        {/* Read here, on the server, so a deployment variable reaches the
+            browser without needing to be present at build time. */}
+        <SpotifyConfig clientId={process.env.NEXT_PUBLIC_SPOTIFY_CLIENT_ID ?? ''} />
+        {children}
+      </body>
     </html>
   )
 }

@@ -1,6 +1,6 @@
 'use client'
 
-import { beginLogin, CLIENT_ID, logout } from '@/lib/spotify'
+import { beginLogin, getClientId, logout } from '@/lib/spotify'
 import type { SpotifyUser } from '@/lib/spotify'
 import type { PlayerState } from '@/lib/useSpotify'
 
@@ -20,7 +20,7 @@ interface Props {
  * staring at a dead play button mid-party is the worst possible failure.
  */
 export function SpotifyGate({ spotify }: Props) {
-  if (!CLIENT_ID) {
+  if (!getClientId()) {
     return (
       <p className="notice">
         No Spotify client ID configured. Set <code>NEXT_PUBLIC_SPOTIFY_CLIENT_ID</code> and redeploy.
