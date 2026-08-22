@@ -156,6 +156,16 @@ sessionStorage of the page that began the flow.
 The dev app is deliberately disposable: if it is ever abused, delete it and
 production is untouched.
 
+**Would a client secret help instead?** No — tested, not assumed. Spotify treats
+this app as a public client: a token exchange sending only the client ID and a
+`code_verifier` is answered with `invalid_grant` (the code was wrong), not
+`invalid_client`. Client authentication is not required and there is no setting
+to demand it. So moving to a server-side flow with the secret would not stop
+anyone using this client ID — they would simply take the PKCE path, as anyone
+can. The secret guards our own exchange, never someone else's. The redirect URI
+allowlist is the control that actually binds, which is why the split above
+matters more than any amount of server-side machinery.
+
 Open the printed URL, start a room, and join from another tab or your phone.
 
 `npm run dev` is faster for styling, but WebSockets and Durable Objects only
