@@ -6,6 +6,16 @@ const AUTH = 'https://accounts.spotify.com/authorize'
 const TOKEN = 'https://accounts.spotify.com/api/token'
 const API = 'https://api.spotify.com/v1'
 
+/**
+ * Spotify tokens live in sessionStorage, not localStorage.
+ *
+ * The refresh token is long-lived, so leaving it in localStorage would keep a
+ * usable Spotify session on the machine indefinitely — bad on a shared or
+ * borrowed laptop, and a fatter prize for any XSS. sessionStorage survives a
+ * refresh but dies with the tab. The player's own name and id stay in
+ * localStorage: that is not sensitive, and rejoining a room after closing the
+ * tab is worth keeping.
+ */
 const STORE = 'intros:spotify'
 const VERIFIER = 'intros:spotify:verifier'
 const RETURN_TO = 'intros:spotify:return'
@@ -117,7 +127,7 @@ export async function completeLogin(code: string): Promise<string> {
 
 function store(auth: StoredAuth) {
   try {
-    localStorage.setItem(STORE, JSON.stringify(auth))
+    sessionStorage.setItem(STORE, JSON.stringify(auth))
   } catch {
     /* storage disabled; the session still works until reload */
   }
@@ -125,7 +135,7 @@ function store(auth: StoredAuth) {
 
 function read(): StoredAuth | null {
   try {
-    const raw = localStorage.getItem(STORE)
+    const raw = sessionStorage.getItem(STORE)
     return raw ? (JSON.parse(raw) as StoredAuth) : null
   } catch {
     return null
@@ -134,6 +144,8 @@ function read(): StoredAuth | null {
 
 export function logout() {
   try {
+    sessionStorage.removeItem(STORE)
+    // Clear any token left in localStorage by an earlier build.
     localStorage.removeItem(STORE)
   } catch {
     /* nothing to clear */

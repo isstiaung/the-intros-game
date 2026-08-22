@@ -84,7 +84,9 @@ squarely within its own terms.
 - One **Durable Object per room code** — the ephemeral shared state and the
   WebSocket hub. No database; a room evicts itself after six idle hours
 - **localStorage** holds only player identity, so a refresh or a phone locking
-  rejoins the same seat with its score intact
+  rejoins the same seat with its score intact. Spotify tokens go in
+  **sessionStorage** instead — the refresh token is long-lived, so it dies with
+  the tab rather than leaving a usable session on a borrowed laptop
 - `worker/index.ts` routes `/ws/<CODE>` to the room and hands everything else to Next
 
 ```
