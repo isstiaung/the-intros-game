@@ -157,7 +157,8 @@ dashboard and set:
 Set **`NEXT_PUBLIC_SITE_URL`** to the deployed origin (Settings → Variables).
 Canonical URLs, the sitemap and the social-card URL are built from it, and
 without it they fall back to `localhost`, which crawlers and link unfurlers
-will not follow. See `.env.example`.
+will not follow. A bare host works — `https://` is assumed and a trailing slash
+is trimmed. See `.env.example`.
 
 The Durable Object migration in `wrangler.jsonc` applies on first deploy. It uses
 SQLite-backed Durable Objects, which are available on the Workers free plan.

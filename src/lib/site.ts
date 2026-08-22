@@ -1,8 +1,24 @@
 /**
- * Absolute base for canonical URLs and social images. Set NEXT_PUBLIC_SITE_URL
- * to the deployed origin; the fallback only matters for local runs.
+ * Absolute base for canonical URLs, the sitemap and social images.
+ *
+ * Dashboard variables get typed by hand, so this accepts what people actually
+ * enter — a bare host, a trailing slash, a stray path — and never throws during
+ * the build. `metadataBase` needs a valid absolute URL, and a bad value here
+ * would otherwise take the whole build down.
  */
-export const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL ?? 'http://localhost:3000').replace(/\/$/, '')
+function resolveOrigin(raw: string | undefined): string {
+  const value = (raw ?? '').trim().replace(/\/+$/, '')
+  if (!value) return 'http://localhost:3000'
+
+  const candidate = /^https?:\/\//i.test(value) ? value : `https://${value}`
+  try {
+    return new URL(candidate).origin
+  } catch {
+    return 'http://localhost:3000'
+  }
+}
+
+export const SITE_URL = resolveOrigin(process.env.NEXT_PUBLIC_SITE_URL)
 
 export const SITE_NAME = 'The Intros Game'
 
