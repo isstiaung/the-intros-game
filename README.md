@@ -59,6 +59,12 @@ Only the host logs in, and they need **Spotify Premium**: the SDK refuses to
 stream to a Free account. That is Spotify's licensing rule, not a setting.
 Players need nothing at all.
 
+A new Spotify app sits in Development Mode, which limits logins to 25 accounts
+added under User Management — but that never bites here. The account that owns
+the app is allowed automatically, and the host is the only person who logs in.
+User Management only matters if someone else wants to host from their own
+account.
+
 Nothing is stored. The queue is built in the host's browser with their own
 token, lives in the room for one game, and dies with it. No access token ever
 reaches the server, and no catalogue is ever written to disk — Spotify's
