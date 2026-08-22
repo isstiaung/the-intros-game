@@ -226,6 +226,9 @@ button { font: inherit; color: inherit; }
   font-size: clamp(1.5rem, 5.5vw, 2.6rem);
   line-height: 1;
 }
+/* Bungee is a wide face; step down so longer readouts still fit the label. */
+.record__count[data-len='3'] { font-size: clamp(1.3rem, 4.6vw, 2.2rem); }
+.record__count[data-len='4'] { font-size: clamp(1.1rem, 3.9vw, 1.85rem); }
 .record__of {
   font-family: var(--font-mono), monospace;
   font-size: 0.6rem;

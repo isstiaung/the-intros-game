@@ -24,6 +24,10 @@ export function Record({ clip, elapsed, round, totalRounds, size = 320 }: Props)
   const remaining = Math.max(0, limit - elapsed)
   const state = clip?.status ?? 'cued'
 
+  // Tenths matter when the clip is nearly out; at fifteen or thirty seconds
+  // they are just noise, and "30.0" in a wide display face overflows the label.
+  const readout = remaining >= 10_000 ? String(Math.ceil(remaining / 1000)) : (remaining / 1000).toFixed(1)
+
   return (
     <div className="record" data-state={state} style={{ ['--size' as string]: `${size}px` }}>
       {/* Only the grooves turn. The label stays upright so the count stays readable. */}
@@ -31,7 +35,7 @@ export function Record({ clip, elapsed, round, totalRounds, size = 320 }: Props)
 
       <div className="record__label">
         <div>
-          <div className="record__count">{(remaining / 1000).toFixed(1)}</div>
+          <div className="record__count" data-len={readout.length}>{readout}</div>
           <div className="record__of">{state === 'ended' ? 'time' : 'seconds'}</div>
         </div>
       </div>
@@ -49,7 +53,7 @@ export function Record({ clip, elapsed, round, totalRounds, size = 320 }: Props)
       </svg>
 
       <span className="sr-only">
-        Round {round + 1} of {totalRounds}. {(remaining / 1000).toFixed(1)} seconds left. Clip {state}.
+        Round {round + 1} of {totalRounds}. {readout} seconds left. Clip {state}.
       </span>
     </div>
   )
