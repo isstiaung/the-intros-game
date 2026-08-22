@@ -19,32 +19,37 @@ export const MAX_PLAYERS = 12
 export const NAME_MAX = 16
 export const ROOM_CODE_LENGTH = 4
 
-/** Apple's previews are a flat 30 seconds; the last rung plays all of it. */
+/** The longest the last rung will run before it stops itself. */
 export const CLIP_MS = 30_000
 
-export const MODES = ['one-phone', 'buzzers', 'down-the-line'] as const
+/**
+ * Both modes play the music from the host's device, so exactly one Spotify
+ * Premium account covers the whole room. Players never sign into anything.
+ */
+export const MODES = ['one-phone', 'buzzers'] as const
 export type Mode = (typeof MODES)[number]
 
-export const MODE_COPY: Record<Mode, { name: string; blurb: string; needsPhones: boolean; audioOnPlayers: boolean }> = {
+export const MODE_COPY: Record<Mode, { name: string; blurb: string; needsPhones: boolean }> = {
   'one-phone': {
     name: 'One Phone',
     blurb: 'Everyone’s in the room. Your phone plays the music and keeps score. Nobody else needs a thing.',
     needsPhones: false,
-    audioOnPlayers: false,
   },
   buzzers: {
     name: 'Buzzers In',
     blurb: 'Everyone’s in the room with a phone out. You play the music, they buzz and vote.',
     needsPhones: true,
-    audioOnPlayers: false,
-  },
-  'down-the-line': {
-    name: 'Down the Line',
-    blurb: 'Everyone’s scattered. The clip plays on every phone at once, in time.',
-    needsPhones: true,
-    audioOnPlayers: true,
   },
 }
+
+/** Scopes the Web Playback SDK and the player endpoints need. */
+export const SPOTIFY_SCOPES = [
+  'streaming',
+  'user-read-email',
+  'user-read-private',
+  'user-modify-playback-state',
+  'user-read-playback-state',
+].join(' ')
 
 export function pointsAtStage(stage: number): number {
   return LADDER[Math.min(stage, LADDER.length - 1)].points

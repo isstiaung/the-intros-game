@@ -1,11 +1,11 @@
 'use client'
 
 import { use, useCallback, useEffect, useState } from 'react'
-import { MODE_COPY, cleanName, pointsAtStage } from '@/game/rules'
+import { cleanName, pointsAtStage } from '@/game/rules'
 import { Record as RecordClock } from '@/components/Record'
 import { Reveal } from '@/components/Reveal'
 import { Scoreboard } from '@/components/Scoreboard'
-import { useClipAudio, useClipClock } from '@/lib/useClip'
+import { useClipClock } from '@/lib/useClip'
 import { readIdentity, useRoom, writeIdentity } from '@/lib/useRoom'
 
 export default function PlayPage({ params }: { params: Promise<{ code: string }> }) {
@@ -39,16 +39,7 @@ export default function PlayPage({ params }: { params: Promise<{ code: string }>
 
   const round = view?.round ?? null
   const mode = view?.mode ?? 'one-phone'
-  const copy = MODE_COPY[mode]
   const elapsed = useClipClock(round?.clip ?? null, serverNow)
-
-  const { arm, armed } = useClipAudio({
-    src: view?.clipUrl ?? null,
-    clip: round?.clip ?? null,
-    serverNow,
-    // Only Down the Line puts sound on player devices.
-    active: copy.audioOnPlayers,
-  })
 
   const me = view?.players.find((p) => p.id === view.you.id) ?? null
   const unclaimed = view?.players.filter((p) => !p.claimed) ?? []
@@ -122,13 +113,6 @@ export default function PlayPage({ params }: { params: Promise<{ code: string }>
           </span>
         )}
       </header>
-
-      {/* Down the Line needs one real tap before a phone will make noise. */}
-      {copy.audioOnPlayers && !armed && (
-        <button type="button" className="btn btn--gold btn--wide" onClick={arm}>
-          Tap once to turn the sound on
-        </button>
-      )}
 
       {unclaimed.length > 0 && me && (
         <section className="panel stack">

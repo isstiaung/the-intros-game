@@ -1,13 +1,18 @@
 'use client'
 
-import { use, useCallback, useEffect, useMemo, useState } from 'react'
+import { use, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { GENRES } from '@/game/genres'
 import { LADDER, MODES, MODE_COPY, isLastRung, pointsAtStage, type Mode } from '@/game/rules'
 import { Ladder } from '@/components/Ladder'
 import { Record as RecordClock } from '@/components/Record'
 import { Reveal } from '@/components/Reveal'
 import { Scoreboard } from '@/components/Scoreboard'
-import { useClipAudio, useClipClock } from '@/lib/useClip'
+import { useClipClock } from '@/lib/useClip'
+import { useSpotify, useSpotifyPlayback } from '@/lib/useSpotify'
+import { buildQueue } from '@/lib/spotify'
+import { SpotifyGate } from '@/components/SpotifyGate'
+import { GENRE_BY_ID } from '@/game/genres'
+import { ROUNDS_PER_GAME } from '@/game/rules'
 import { readIdentity, useRoom } from '@/lib/useRoom'
 
 export default function HostPage({ params }: { params: Promise<{ code: string }> }) {
@@ -31,11 +36,16 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
   const elapsed = useClipClock(round?.clip ?? null, serverNow)
 
   const handleEnded = useCallback(() => send({ t: 'clipEnded' }), [send])
-  const { arm, armed } = useClipAudio({
-    src: view?.clipUrl ?? null,
+
+  // The host is the only device that makes a sound, so one Premium account
+  // covers the whole room and players never sign into anything.
+  const spotify = useSpotify(true)
+  useSpotifyPlayback({
+    deviceId: spotify.deviceId,
+    track: view?.track ?? null,
     clip: round?.clip ?? null,
+    roundKey: `${round?.index ?? -1}:${round?.stage ?? -1}`,
     serverNow,
-    active: true,
     onEnded: handleEnded,
   })
 
@@ -46,6 +56,29 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
 
   const pending = round?.buzzes.filter((b) => b.verdict === 'pending') ?? []
   const canPlay = round && round.clip.status !== 'ended' && round.clip.status !== 'playing'
+
+  // Built here, with the host's own token, and handed straight to the room —
+  // no access token ever reaches the server and nothing is stored anywhere.
+  const buildingRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (view?.phase !== 'loading' || !view.chosenGenre) return
+    const key = `${view.chosenGenre.id}:${view.round?.index ?? 0}`
+    if (buildingRef.current === key) return
+    buildingRef.current = key
+
+    const genre = GENRE_BY_ID.get(view.chosenGenre.id)
+    if (!genre) return
+
+    buildQueue(genre, ROUNDS_PER_GAME, spotify.user?.country ?? 'US')
+      .then((tracks) => {
+        if (tracks.length < 5) {
+          send({ t: 'queueFailed', reason: 'Spotify only found a handful of songs for that genre. Try another.' })
+        } else {
+          send({ t: 'setQueue', tracks })
+        }
+      })
+      .catch(() => send({ t: 'queueFailed', reason: 'Could not reach Spotify. Check your connection and try again.' }))
+  }, [view?.phase, view?.chosenGenre, view?.round?.index, spotify.user?.country, send])
 
   function toggleNominee(id: string) {
     setNominees((current) =>
@@ -85,11 +118,7 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
         </div>
       </header>
 
-      {!armed && (
-        <button type="button" className="btn btn--gold" style={{ alignSelf: 'flex-start' }} onClick={arm}>
-          Tap once to turn the sound on
-        </button>
-      )}
+      <SpotifyGate spotify={spotify} />
 
       {view.error && <p className="notice">{view.error}</p>}
 

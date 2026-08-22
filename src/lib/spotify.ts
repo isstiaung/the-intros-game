@@ -1,0 +1,327 @@
+import type { Genre } from '@/game/genres'
+import type { Track } from '@/game/types'
+import { SPOTIFY_SCOPES } from '@/game/rules'
+
+const AUTH = 'https://accounts.spotify.com/authorize'
+const TOKEN = 'https://accounts.spotify.com/api/token'
+const API = 'https://api.spotify.com/v1'
+
+const STORE = 'intros:spotify'
+const VERIFIER = 'intros:spotify:verifier'
+const RETURN_TO = 'intros:spotify:return'
+
+export const CLIENT_ID = process.env.NEXT_PUBLIC_SPOTIFY_CLIENT_ID ?? ''
+
+interface StoredAuth {
+  accessToken: string
+  refreshToken: string
+  /** Epoch ms. */
+  expiresAt: number
+}
+
+export interface SpotifyUser {
+  id: string
+  name: string
+  /** 'premium' or 'free'. Only Premium can drive the Web Playback SDK. */
+  product: string
+  country: string
+}
+
+/* ---------------- PKCE ---------------- */
+
+function randomString(length: number): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(length))
+  return Array.from(bytes, (b) => ('0' + b.toString(16)).slice(-2)).join('').slice(0, length)
+}
+
+const base64url = (buffer: ArrayBuffer) =>
+  btoa(String.fromCharCode(...new Uint8Array(buffer)))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '')
+
+async function challengeFor(verifier: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))
+  return base64url(digest)
+}
+
+export const redirectUri = () => `${window.location.origin}/callback`
+
+/**
+ * Authorization Code with PKCE. A public client, so there is no secret to keep
+ * anywhere — the client ID is all the browser needs.
+ */
+export async function beginLogin(returnTo: string) {
+  const verifier = randomString(96)
+  sessionStorage.setItem(VERIFIER, verifier)
+  sessionStorage.setItem(RETURN_TO, returnTo)
+
+  const params = new URLSearchParams({
+    client_id: CLIENT_ID,
+    response_type: 'code',
+    redirect_uri: redirectUri(),
+    scope: SPOTIFY_SCOPES,
+    code_challenge_method: 'S256',
+    code_challenge: await challengeFor(verifier),
+  })
+  window.location.href = `${AUTH}?${params}`
+}
+
+/** Completes the callback. Returns where the user was headed before login. */
+export async function completeLogin(code: string): Promise<string> {
+  const verifier = sessionStorage.getItem(VERIFIER)
+  if (!verifier) throw new Error('Login session expired. Try again.')
+
+  const res = await fetch(TOKEN, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: CLIENT_ID,
+      grant_type: 'authorization_code',
+      code,
+      redirect_uri: redirectUri(),
+      code_verifier: verifier,
+    }),
+  })
+  if (!res.ok) throw new Error('Spotify refused the login. Check the redirect URI.')
+
+  const body = (await res.json()) as { access_token: string; refresh_token: string; expires_in: number }
+  store({
+    accessToken: body.access_token,
+    refreshToken: body.refresh_token,
+    expiresAt: Date.now() + body.expires_in * 1000,
+  })
+  sessionStorage.removeItem(VERIFIER)
+  return sessionStorage.getItem(RETURN_TO) ?? '/'
+}
+
+function store(auth: StoredAuth) {
+  try {
+    localStorage.setItem(STORE, JSON.stringify(auth))
+  } catch {
+    /* storage disabled; the session still works until reload */
+  }
+}
+
+function read(): StoredAuth | null {
+  try {
+    const raw = localStorage.getItem(STORE)
+    return raw ? (JSON.parse(raw) as StoredAuth) : null
+  } catch {
+    return null
+  }
+}
+
+export function logout() {
+  try {
+    localStorage.removeItem(STORE)
+  } catch {
+    /* nothing to clear */
+  }
+}
+
+export const isLinked = () => read() !== null
+
+/** A valid access token, refreshed if it is close to expiring. */
+export async function getToken(): Promise<string | null> {
+  const auth = read()
+  if (!auth) return null
+  if (Date.now() < auth.expiresAt - 60_000) return auth.accessToken
+
+  const res = await fetch(TOKEN, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: CLIENT_ID,
+      grant_type: 'refresh_token',
+      refresh_token: auth.refreshToken,
+    }),
+  })
+  if (!res.ok) {
+    logout()
+    return null
+  }
+
+  const body = (await res.json()) as { access_token: string; refresh_token?: string; expires_in: number }
+  const next: StoredAuth = {
+    accessToken: body.access_token,
+    // Spotify only sometimes rotates the refresh token.
+    refreshToken: body.refresh_token ?? auth.refreshToken,
+    expiresAt: Date.now() + body.expires_in * 1000,
+  }
+  store(next)
+  return next.accessToken
+}
+
+/* ---------------- API ---------------- */
+
+async function call<T>(path: string, init: RequestInit = {}): Promise<T | null> {
+  const token = await getToken()
+  if (!token) return null
+
+  const res = await fetch(`${API}${path}`, {
+    ...init,
+    headers: { ...init.headers, authorization: `Bearer ${token}` },
+  })
+
+  if (res.status === 429) {
+    // Spotify tells us exactly how long to wait; obliging is cheaper than failing.
+    const wait = Number(res.headers.get('retry-after') ?? '1')
+    await new Promise((r) => setTimeout(r, (wait + 1) * 1000))
+    return call<T>(path, init)
+  }
+  if (!res.ok) return null
+  if (res.status === 204) return {} as T
+
+  return (await res.json()) as T
+}
+
+export async function getMe(): Promise<SpotifyUser | null> {
+  const me = await call<{ id: string; display_name: string | null; product: string; country: string }>('/me')
+  if (!me) return null
+  return {
+    id: me.id,
+    name: me.display_name ?? 'You',
+    product: me.product,
+    country: me.country ?? 'US',
+  }
+}
+
+interface SpotifyTrack {
+  id: string
+  uri: string
+  name: string
+  popularity?: number
+  artists: { name: string }[]
+  album: { name: string; release_date?: string; images: { url: string }[] }
+}
+
+const toTrack = (t: SpotifyTrack): Track => ({
+  id: t.id,
+  uri: t.uri,
+  name: t.name,
+  artist: t.artists.map((a) => a.name).join(', '),
+  album: t.album?.name ?? '',
+  artwork: t.album?.images?.[0]?.url ?? null,
+  year: t.album?.release_date ? t.album.release_date.slice(0, 4) : null,
+})
+
+/** Reissue noise that clutters the reveal card. */
+const VERSION_SUFFIX =
+  /\s*[([-]\s*(\d{4}\s*)?(digital\s+)?(remaster(ed)?|mono|stereo|album version|single version|deluxe|expanded|anniversary|edition|bonus track)[^)\]]*[)\]]?\s*$/i
+
+function clean(track: Track): Track {
+  let name = track.name
+  for (let i = 0; i < 3; i++) {
+    const next = name.replace(VERSION_SUFFIX, '').trim()
+    if (next === name || !next) break
+    name = next
+  }
+  return { ...track, name: name || track.name }
+}
+
+async function topTracksFor(artist: string, market: string): Promise<Track[]> {
+  const found = await call<{ artists: { items: { id: string; name: string }[] } }>(
+    `/search?${new URLSearchParams({ q: artist, type: 'artist', limit: '1', market })}`,
+  )
+  const id = found?.artists?.items?.[0]?.id
+  if (!id) return []
+
+  const top = await call<{ tracks: SpotifyTrack[] }>(`/artists/${id}/top-tracks?market=${market}`)
+  return (top?.tracks ?? []).map(toTrack).map(clean)
+}
+
+async function trackByPhrase(phrase: string, market: string): Promise<Track | null> {
+  const found = await call<{ tracks: { items: SpotifyTrack[] } }>(
+    `/search?${new URLSearchParams({ q: phrase, type: 'track', limit: '5', market })}`,
+  )
+  const items = found?.tracks?.items ?? []
+  if (!items.length) return null
+  // Spotify orders by relevance; popularity breaks ties toward the famous cut.
+  const best = [...items].sort((a, b) => (b.popularity ?? 0) - (a.popularity ?? 0))[0]
+  return clean(toTrack(best))
+}
+
+function shuffle<T>(items: T[]): T[] {
+  const out = [...items]
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    ;[out[i], out[j]] = [out[j], out[i]]
+  }
+  return out
+}
+
+async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length)
+  let cursor = 0
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (cursor < items.length) {
+        const i = cursor++
+        out[i] = await fn(items[i])
+      }
+    }),
+  )
+  return out
+}
+
+/**
+ * Builds a round queue in the host's browser, using their own token. Nothing is
+ * stored: the list lives in the room for one game and dies with it, which is
+ * what Spotify's terms require.
+ */
+export async function buildQueue(genre: Genre, count: number, market: string): Promise<Track[]> {
+  if (genre.kind === 'track') {
+    const picked = shuffle(genre.tracks).slice(0, count + 6)
+    const found = await mapLimit(picked, 5, (phrase) => trackByPhrase(phrase, market))
+
+    const seen = new Set<string>()
+    const out: Track[] = []
+    for (const track of found) {
+      if (!track || seen.has(track.id)) continue
+      seen.add(track.id)
+      out.push(track)
+    }
+    return shuffle(out).slice(0, count)
+  }
+
+  const perArtist = 2
+  const picked = shuffle(genre.seeds).slice(0, Math.ceil(count / perArtist) + 3)
+  const batches = await mapLimit(picked, 5, (a) => topTracksFor(a, market))
+
+  const chosen: Track[] = []
+  const seen = new Set<string>()
+  // Round-robin by rank so every act contributes its best-known song first.
+  for (let depth = 0; depth < 10 && chosen.length < count; depth++) {
+    for (const pool of batches) {
+      if (chosen.length >= count) break
+      const track = pool[depth]
+      if (!track || seen.has(track.id)) continue
+      if (depth >= perArtist) continue
+      seen.add(track.id)
+      chosen.push(track)
+    }
+  }
+
+  return shuffle(chosen).slice(0, count)
+}
+
+/* ---------------- playback ---------------- */
+
+/** Starts a track at its very beginning — the whole point of an intros game. */
+export async function playTrack(deviceId: string, uri: string, positionMs = 0) {
+  await call(`/me/player/play?device_id=${deviceId}`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ uris: [uri], position_ms: positionMs }),
+  })
+}
+
+export async function resume(deviceId: string, positionMs: number) {
+  await call(`/me/player/seek?position_ms=${Math.round(positionMs)}&device_id=${deviceId}`, { method: 'PUT' })
+  await call(`/me/player/play?device_id=${deviceId}`, { method: 'PUT' })
+}
+
+export async function pausePlayback(deviceId: string) {
+  await call(`/me/player/pause?device_id=${deviceId}`, { method: 'PUT' })
+}

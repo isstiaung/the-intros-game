@@ -7,7 +7,6 @@ import {
   MAX_PLAYERS, POINTS_WRONG, ROUNDS_PER_GAME, cleanName, clipMsAtStage, isLastRung, pointsAtStage,
   type Mode,
 } from '../src/game/rules'
-import { buildQueue } from '../src/lib/itunes'
 
 /** Rooms are ephemeral: an idle one evicts itself rather than lingering. */
 const IDLE_EVICT_MS = 6 * 60 * 60 * 1000
@@ -64,7 +63,6 @@ function elapsedNow(clip: ClipState): number {
 
 export class RoomDO extends DurableObject {
   private state!: RoomState
-  private loading = false
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
@@ -287,9 +285,30 @@ export class RoomDO extends DurableObject {
 
       /* ---- play ---- */
       case 'start': {
-        if (!isHost || !s.chosenGenreId || this.loading) return
-        await this.loadQueue(s.chosenGenreId)
-        return
+        if (!isHost || !s.chosenGenreId) return
+        // The host's browser is now off building the queue; show everyone that.
+        s.phase = 'loading'
+        s.error = null
+        break
+      }
+      case 'setQueue': {
+        if (!isHost || s.phase !== 'loading') return
+        const tracks = (msg.tracks ?? []).filter((t) => t && t.uri && t.name)
+        if (tracks.length < 5) {
+          s.error = 'Spotify only found a handful of songs for that genre. Try another.'
+          s.phase = 'genre'
+          break
+        }
+        s.queue = tracks.slice(0, ROUNDS_PER_GAME)
+        s.round = this.newRound(0)
+        s.phase = 'round'
+        break
+      }
+      case 'queueFailed': {
+        if (!isHost) return
+        s.error = msg.reason
+        s.phase = 'genre'
+        break
       }
       case 'play': {
         if (!isHost || !s.round) return
@@ -436,32 +455,6 @@ export class RoomDO extends DurableObject {
     }
   }
 
-  private async loadQueue(genreId: string) {
-    const genre = GENRE_BY_ID.get(genreId)
-    if (!genre) return
-
-    this.loading = true
-    this.state.phase = 'loading'
-    this.state.error = null
-    await this.save()
-    this.broadcast()
-
-    try {
-      const queue = await buildQueue(genre, ROUNDS_PER_GAME)
-      if (queue.length < 5) throw new Error('too few tracks')
-      this.state.queue = queue
-      this.state.round = this.newRound(0)
-      this.state.phase = 'round'
-    } catch {
-      this.state.error = "Couldn't build a queue for that genre. Pick another and try again."
-      this.state.phase = 'genre'
-    } finally {
-      this.loading = false
-      await this.save()
-      this.broadcast()
-    }
-  }
-
   /* ------------------------------------------------------------------ */
 
   private viewFor(session: Session): RoomView {
@@ -497,10 +490,6 @@ export class RoomDO extends DurableObject {
       totalRounds: Math.min(s.queue.length || ROUNDS_PER_GAME, ROUNDS_PER_GAME),
       // The host needs the answer in hand to judge; players must not see it.
       track: isHost ? track : revealed,
-      // Down the Line plays on every device, so players get the audio URL but
-      // never the title that goes with it.
-      clipUrl:
-        isHost || (s.mode === 'down-the-line' && s.phase === 'round') ? (track?.previewUrl ?? null) : null,
       revealed,
       error: s.error,
       serverNow: Date.now(),

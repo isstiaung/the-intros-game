@@ -1,0 +1,79 @@
+'use client'
+
+import { beginLogin, CLIENT_ID, logout } from '@/lib/spotify'
+import type { SpotifyUser } from '@/lib/spotify'
+import type { PlayerState } from '@/lib/useSpotify'
+
+interface Props {
+  spotify: {
+    linked: boolean
+    user: SpotifyUser | null
+    state: PlayerState
+    deviceId: string | null
+    error: string | null
+  }
+}
+
+/**
+ * The host's Spotify status, and the one place anything can go wrong with it.
+ * Every state says what happened and what to do about it, because a host
+ * staring at a dead play button mid-party is the worst possible failure.
+ */
+export function SpotifyGate({ spotify }: Props) {
+  if (!CLIENT_ID) {
+    return (
+      <p className="notice">
+        No Spotify client ID configured. Set <code>NEXT_PUBLIC_SPOTIFY_CLIENT_ID</code> and redeploy.
+      </p>
+    )
+  }
+
+  if (!spotify.linked) {
+    return (
+      <div className="panel stack">
+        <p className="eyebrow">Before anything will play</p>
+        <p>The music comes out of this device, so it needs your Spotify. Nobody else has to link a thing.</p>
+        <button
+          type="button"
+          className="btn btn--go btn--big"
+          style={{ alignSelf: 'flex-start' }}
+          onClick={() => beginLogin(window.location.pathname)}
+        >
+          Link Spotify
+        </button>
+        <p className="muted tiny">Premium is required to stream — that&rsquo;s Spotify&rsquo;s rule, not ours.</p>
+      </div>
+    )
+  }
+
+  if (spotify.state === 'no-premium') {
+    return (
+      <div className="panel stack">
+        <p className="notice">
+          <strong>{spotify.user?.name}</strong> is on Spotify Free, which can&rsquo;t stream to other apps. Premium is
+          needed to play the clips.
+        </p>
+        <button type="button" className="btn btn--ghost" style={{ alignSelf: 'flex-start' }} onClick={() => { logout(); location.reload() }}>
+          Use a different account
+        </button>
+      </div>
+    )
+  }
+
+  if (spotify.state === 'error') {
+    return (
+      <div className="panel stack">
+        <p className="notice">{spotify.error ?? 'Spotify hit a problem.'}</p>
+        <button type="button" className="btn btn--ghost" style={{ alignSelf: 'flex-start' }} onClick={() => { logout(); location.reload() }}>
+          Link Spotify again
+        </button>
+      </div>
+    )
+  }
+
+  return (
+    <span className={`pill ${spotify.state === 'ready' ? 'pill--go' : ''}`} style={{ alignSelf: 'flex-start' }}>
+      {spotify.state === 'ready' ? `Spotify ready · ${spotify.user?.name ?? ''}` : 'Waking the player…'}
+    </span>
+  )
+}

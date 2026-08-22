@@ -4,8 +4,8 @@ A party music quiz, in the spirit of the intros round on *Never Mind the Buzzcoc
 The host plays the opening seconds of a song, the room shouts at each other, and
 the app keeps score.
 
-Three seconds is the opening bid. Nobody gets it, the host hands out more — and
-the prize shrinks as the clue grows.
+Three seconds is the opening bid, counted from the very first note. Nobody gets
+it, the host hands out more — and the prize shrinks as the clue grows.
 
 | Clip | A right answer is worth |
 | ---- | ----------------------- |
@@ -19,22 +19,21 @@ the prize shrinks as the clue grows.
 Guessing happens out loud, not in the app. In the modes with phones, the buzzer
 only settles *who got in first* — the answer is still shouted across the room.
 
-## Three ways to play
+## Two ways to play
 
 The host switches between these at any time, mid-game, without losing scores or
-players. The mode only decides **where the sound comes out** and **who votes**.
+players. **Only the host needs Spotify** — in both modes the music comes out of
+their device, so one Premium account covers the whole room and players never
+sign into anything.
 
 | Mode | Who's where | Phones | Sound |
 | ---- | ----------- | ------ | ----- |
-| **One Phone** | All in one room | Host's only | Host's phone |
-| **Buzzers In** | All in one room | Everyone | Host's phone |
-| **Down the Line** | Scattered | Everyone | Every phone, in sync |
+| **One Phone** | All in one room | Host's only | Host's device |
+| **Buzzers In** | All in one room | Everyone | Host's device |
 
 - **One Phone** — you type in everyone's names, pick the genre yourself, and tap a
   name to award or dock. Nobody else needs to open anything.
 - **Buzzers In** — everyone joins with the room code, votes on the genre, and buzzes.
-- **Down the Line** — for when you're on a call. The clip plays on every phone at
-  once, lined up against a shared clock.
 
 Names added in One Phone mode stay claimable: when someone joins later they can
 tap "I'm Dave" and inherit that score.
@@ -52,27 +51,26 @@ is mostly unnamed score cues.
 
 ## Where the audio comes from
 
-Clips are the 30-second previews published by the **iTunes Search API**, streamed
-straight from Apple's CDN into an `<audio>` element. No API key, no OAuth, no
-Premium, nobody signs into anything.
+Spotify, through the **Web Playback SDK** running on the host's device. Each clip
+starts at `position_ms: 0`, so what the room hears really is the opening of the
+track rather than an arbitrary excerpt — which is the entire premise of the game.
 
-Nothing is downloaded, cached, re-hosted, or cut up. The app only ever points a
-player at the URL Apple publishes for that purpose.
+Only the host logs in, and they need **Spotify Premium**: the SDK refuses to
+stream to a Free account. That is Spotify's licensing rule, not a setting.
+Players need nothing at all.
 
-**Why not Spotify?** Two reasons, both checked against their docs:
+Nothing is stored. The queue is built in the host's browser with their own
+token, lives in the room for one game, and dies with it. No access token ever
+reaches the server, and no catalogue is ever written to disk — Spotify's
+developer terms prohibit creating databases of their content or holding it
+indefinitely, and this design has nothing to hold.
 
-- The Web Playback SDK "requires a Spotify Premium subscription", so *every device
-  that makes a sound* would need its own logged-in Premium account. That's fine for
-  a host, but it makes Down the Line unworkable for a normal group.
-- Spotify's own `preview_url` — the equivalent no-auth clip — is marked deprecated
-  and returns `null` for any app created after 27 November 2024.
-
-**The trade-off:** Apple doesn't document where in a song a preview begins, so a
-clip may not start at 0:00. That's exactly why the ladder starts at three seconds
-— a three-second snippet is hard wherever it lands, which makes the start point
-stop mattering. If you ever want true from-the-top intros, the only sanctioned
-route is Spotify's SDK with `position_ms: 0`, and the audio layer is isolated
-behind `src/lib/useClip.ts` so it could be swapped.
+**Why not preview clips?** Apple and Deezer both publish keyless 30-second
+previews, which would let anyone play without an account. Apple's terms licence
+those previews "only to promote store content and not for entertainment
+purposes", which a party quiz plainly is. Deezer's terms do allow it, but Deezer
+is not available in India. Spotify is the one route that is both available and
+squarely within its own terms.
 
 ## How it's built
 
@@ -87,15 +85,16 @@ behind `src/lib/useClip.ts` so it could be swapped.
 worker/room.ts        the game: state machine, scoring, redaction, WS fan-out
 worker/index.ts       routes /ws/* to the Durable Object, else Next.js
 src/game/             rules, ladder, phases, wire protocol, genre catalogue
-src/lib/itunes.ts     queue building against the iTunes Search API
+src/lib/spotify.ts    PKCE login, token refresh, catalogue search, playback
+src/lib/useSpotify.ts the Web Playback SDK device, and the clip-driven player
 src/lib/useRoom.ts    socket, identity, NTP-style clock sync
-src/lib/useClip.ts    the shared clip clock and synchronised playback
+src/lib/useClip.ts    the shared clip clock
 src/app/host/[code]/  the host surface
 src/app/play/[code]/  the phone surface
 ```
 
-The answer is withheld server-side: players receive no track metadata until the
-reveal, and in Down the Line they get the audio URL *without* the title.
+The answer is withheld server-side: players receive no track metadata at all
+until the reveal, so it cannot be read out of the socket traffic.
 
 ## Branding and SEO
 
@@ -114,7 +113,19 @@ JSON-LD. The manifest makes "Add to Home Screen" open the buzzer full-bleed.
 
 ```bash
 npm install
-npm run preview     # builds and serves the real Worker locally
+cp .env.example .env.local     # add your Spotify client ID
+npm run preview                # builds and serves the real Worker locally
+```
+
+You need a Spotify app from
+[developer.spotify.com/dashboard](https://developer.spotify.com/dashboard).
+Copy its **Client ID** into `NEXT_PUBLIC_SPOTIFY_CLIENT_ID` — there is no client
+secret, because login uses Authorization Code with PKCE. Register both redirect
+URIs on that app:
+
+```
+https://<your-domain>/callback
+http://127.0.0.1:8787/callback
 ```
 
 Open the printed URL, start a room, and join from another tab or your phone.
@@ -167,7 +178,8 @@ Build settings in the dashboard:
 - **Build command:** `npx opennextjs-cloudflare build`
 - **Deploy command:** `npx wrangler deploy`
 
-Set **`NEXT_PUBLIC_SITE_URL`** to the deployed origin (Settings → Variables).
+Set **`NEXT_PUBLIC_SPOTIFY_CLIENT_ID`** and **`NEXT_PUBLIC_SITE_URL`** in
+Settings → Variables. Both are public values baked into the client bundle.
 Canonical URLs, the sitemap and the social-card URL are built from it, and
 without it they fall back to `localhost`, which crawlers and link unfurlers
 will not follow. A bare host works — `https://` is assumed and a trailing slash

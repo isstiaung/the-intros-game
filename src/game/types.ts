@@ -30,13 +30,13 @@ export interface Buzz {
 
 export interface Track {
   id: string
+  /** spotify:track:… — handed to the Web Playback SDK on the host's device. */
+  uri: string
   name: string
   artist: string
   album: string
   artwork: string | null
   year: string | null
-  /** Apple's 30-second preview, played straight from their CDN. Never re-hosted. */
-  previewUrl: string
 }
 
 /** Authoritative clip clock. Every client derives its countdown from this. */
@@ -88,11 +88,6 @@ export interface RoomView {
   totalRounds: number
   /** Populated for the host always; for players only once revealed. */
   track: Track | null
-  /**
-   * The audio alone, with no identifying metadata. Down the Line players need
-   * this to play the clip on their own device without being handed the answer.
-   */
-  clipUrl: string | null
   /** Set on reveal so players can see what they missed. */
   revealed: Track | null
   error: string | null
@@ -113,6 +108,10 @@ export type ClientMessage =
   | { t: 'closeVote' }
   | { t: 'chooseGenre'; genreId: string }
   | { t: 'start' }
+  // The host builds the queue with their own Spotify token and hands it over,
+  // so no access token ever reaches the server.
+  | { t: 'setQueue'; tracks: Track[] }
+  | { t: 'queueFailed'; reason: string }
   | { t: 'play' }
   | { t: 'pause' }
   | { t: 'clipEnded' }
