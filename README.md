@@ -148,8 +148,21 @@ npm run cf-typegen  # regenerate Cloudflare binding types after editing wrangler
 
 ## Deploying
 
-Wired for Cloudflare's GitHub integration — connect the repo in the Cloudflare
-dashboard and set:
+Wired for Cloudflare's GitHub integration.
+
+**`deploy-site` is the production branch.** Cloudflare builds from it, not from
+`main`. Work lands on `main`; releasing is a deliberate merge:
+
+```bash
+git switch deploy-site
+git merge main
+git push origin deploy-site   # this is what triggers a build
+```
+
+That keeps `main` free for work in progress — a push to `main` deploys nothing,
+so the party never gets interrupted by a half-finished commit.
+
+Build settings in the dashboard:
 
 - **Build command:** `npx opennextjs-cloudflare build`
 - **Deploy command:** `npx wrangler deploy`
