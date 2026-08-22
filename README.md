@@ -126,13 +126,33 @@ npm run preview                # builds and serves the real Worker locally
 You need a Spotify app from
 [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard).
 Copy its **Client ID** into `NEXT_PUBLIC_SPOTIFY_CLIENT_ID` — there is no client
-secret, because login uses Authorization Code with PKCE. Register both redirect
-URIs on that app:
+secret, because login uses Authorization Code with PKCE.
 
-```
-https://<your-domain>/callback
-http://127.0.0.1:8787/callback
-```
+### Use two Spotify apps, and keep localhost out of production
+
+Make a **separate app for development**. Production registers only its HTTPS
+callback; the dev app owns the loopback one:
+
+| App | Redirect URI | Client ID lives in |
+| --- | ------------ | ------------------ |
+| production | `https://<your-domain>/callback` | the Cloudflare variable |
+| development | `http://127.0.0.1:8787/callback` | `.env.local`, never deployed |
+
+This matters more than it looks. A client ID is public by design — it rides in
+the authorize URL, so it cannot be hidden by any flow, server-side included.
+What keeps it harmless is that Spotify will only ever deliver a code to a
+registered redirect URI. A loopback entry breaks that, because loopback is
+*everyone's* machine: anyone holding the client ID could run their own app on
+that port, drive a real Spotify consent screen bearing your app's name, and
+collect tokens under your identity and quota.
+
+With HTTPS-only in production the client ID is useless to a stranger. Spotify
+sends the code to your domain, which they do not control, and your callback
+cannot finish an exchange it never started — the PKCE verifier lives in the
+sessionStorage of the page that began the flow.
+
+The dev app is deliberately disposable: if it is ever abused, delete it and
+production is untouched.
 
 Open the printed URL, start a room, and join from another tab or your phone.
 
