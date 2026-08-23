@@ -59,6 +59,8 @@ export interface GenreOption {
 export interface RoundState {
   index: number
   stage: number
+  /** Bumped by a replay, so playback restarts rather than resuming. */
+  take: number
   clip: ClipState
   buzzes: Buzz[]
   /** Players who have already guessed wrong this round and are out of it. */
@@ -106,7 +108,8 @@ export type ClientMessage =
   | { t: 'nominateGenres'; genreIds: string[] }
   | { t: 'vote'; genreId: string }
   | { t: 'closeVote' }
-  | { t: 'chooseGenre'; genreId: string }
+  // Carries the whole option, so a Spotify playlist can stand in for a genre.
+  | { t: 'chooseGenre'; option: GenreOption }
   | { t: 'start' }
   // The host builds the queue with their own Spotify token and hands it over,
   // so no access token ever reaches the server.
@@ -116,6 +119,8 @@ export type ClientMessage =
   | { t: 'pause' }
   | { t: 'clipEnded' }
   | { t: 'extend' }
+  // Play the same clue again from the top, without moving up the ladder.
+  | { t: 'replay' }
   | { t: 'buzz' }
   | { t: 'judge'; playerId: string; correct: boolean }
   | { t: 'award'; playerId: string }

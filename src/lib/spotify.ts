@@ -374,6 +374,69 @@ export async function buildQueue(genre: Genre, count: number, market: string): P
   return shuffle(chosen).slice(0, count)
 }
 
+/* ---------------- playlists ---------------- */
+
+export interface PlaylistHit {
+  id: string
+  name: string
+  owner: string
+  tracks: number
+  image: string | null
+}
+
+/**
+ * Finds playlists to play a round from, so the room is not limited to the
+ * curated genres. Spotify's own genre-seed and recommendation endpoints are
+ * deprecated for new apps; playlists are how you reach "90s Bollywood" or
+ * anything else somebody can name.
+ */
+export async function searchPlaylists(query: string, market: string): Promise<PlaylistHit[]> {
+  const found = await call<{
+    playlists: { items: ({ id: string; name: string; owner?: { display_name?: string }; tracks?: { total?: number }; images?: { url: string }[] } | null)[] }
+  }>(`/search?${new URLSearchParams({ q: query, type: 'playlist', limit: '12', market })}`)
+
+  return (found?.playlists?.items ?? [])
+    .filter((p): p is NonNullable<typeof p> => Boolean(p?.id && p?.name))
+    .map((p) => ({
+      id: p.id,
+      name: p.name,
+      owner: p.owner?.display_name || 'Spotify',
+      tracks: p.tracks?.total ?? 0,
+      image: p.images?.[0]?.url ?? null,
+    }))
+    // A handful of tracks will not fill a game.
+    .filter((p) => p.tracks === 0 || p.tracks >= 10)
+}
+
+/** Pulls a round out of a playlist, capping any one act so it stays varied. */
+export async function tracksFromPlaylist(playlistId: string, count: number, market: string): Promise<Track[]> {
+  const page = await call<{ items: ({ track: SpotifyTrack | null } | null)[] }>(
+    `/playlists/${playlistId}/tracks?${new URLSearchParams({ limit: '100', market })}`,
+  )
+
+  const all = (page?.items ?? [])
+    .map((i) => i?.track)
+    .filter((t): t is SpotifyTrack => Boolean(t?.id && t?.uri && t?.name && t?.artists?.length))
+    .map(toTrack)
+    .map(clean)
+
+  const perArtist = 2
+  const used = new Map<string, number>()
+  const seen = new Set<string>()
+  const chosen: Track[] = []
+
+  for (const track of shuffle(all)) {
+    if (chosen.length >= count) break
+    if (seen.has(track.id)) continue
+    const n = used.get(track.artist) ?? 0
+    if (n >= perArtist) continue
+    seen.add(track.id)
+    used.set(track.artist, n + 1)
+    chosen.push(track)
+  }
+  return chosen
+}
+
 /* ---------------- playback ---------------- */
 
 /** Starts a track at its very beginning — the whole point of an intros game. */

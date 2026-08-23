@@ -3,13 +3,14 @@
 import { use, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { GENRES } from '@/game/genres'
 import { LADDER, MODES, MODE_COPY, isLastRung, pointsAtStage, type Mode } from '@/game/rules'
+import { GenreCard } from '@/components/GenreCard'
 import { Ladder } from '@/components/Ladder'
 import { Record as RecordClock } from '@/components/Record'
 import { Reveal } from '@/components/Reveal'
 import { Scoreboard } from '@/components/Scoreboard'
 import { useClipClock } from '@/lib/useClip'
 import { useSpotify, useSpotifyPlayback } from '@/lib/useSpotify'
-import { buildQueue } from '@/lib/spotify'
+import { buildQueue, searchPlaylists, tracksFromPlaylist, type PlaylistHit } from '@/lib/spotify'
 import { SpotifyGate } from '@/components/SpotifyGate'
 import { GENRE_BY_ID } from '@/game/genres'
 import { ROUNDS_PER_GAME } from '@/game/rules'
@@ -24,6 +25,9 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
   const [nominees, setNominees] = useState<string[]>([])
   const [rosterName, setRosterName] = useState('')
   const [peeked, setPeeked] = useState(false)
+  const [query, setQuery] = useState('')
+  const [hits, setHits] = useState<PlaylistHit[] | null>(null)
+  const [searching, setSearching] = useState(false)
 
   useEffect(() => setName(readIdentity().name || 'Host'), [])
 
@@ -45,7 +49,7 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
     deviceId: spotify.deviceId,
     track: view?.track ?? null,
     clip: round?.clip ?? null,
-    roundKey: `${round?.index ?? -1}:${round?.stage ?? -1}`,
+    roundKey: `${round?.index ?? -1}:${round?.stage ?? -1}:${round?.take ?? 0}`,
     serverNow,
     onEnded: handleEnded,
   })
@@ -71,10 +75,17 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
     if (buildingRef.current === key) return
     buildingRef.current = key
 
-    const genre = GENRE_BY_ID.get(view.chosenGenre.id)
-    if (!genre) return
+    const market = spotify.user?.country ?? 'US'
+    const chosen = view.chosenGenre
+    const playlistId = chosen.id.startsWith('playlist:') ? chosen.id.slice('playlist:'.length) : null
+    const genre = playlistId ? null : GENRE_BY_ID.get(chosen.id)
+    if (!playlistId && !genre) return
 
-    buildQueue(genre, ROUNDS_PER_GAME, spotify.user?.country ?? 'US')
+    const work = playlistId
+      ? tracksFromPlaylist(playlistId, ROUNDS_PER_GAME, market)
+      : buildQueue(genre!, ROUNDS_PER_GAME, market)
+
+    work
       .then((tracks) => {
         if (tracks.length < 5) {
           send({ t: 'queueFailed', reason: 'Spotify only found a handful of songs for that genre. Try another.' })
@@ -84,6 +95,9 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
       })
       .catch(() => send({ t: 'queueFailed', reason: 'Could not reach Spotify. Check your connection and try again.' }))
   }, [view?.phase, view?.chosenGenre, view?.round?.index, spotify.user?.country, send])
+
+  const picked = view?.chosenGenre?.id ?? null
+  const choose = (option: { id: string; label: string; emoji: string }) => send({ t: 'chooseGenre', option })
 
   function toggleNominee(id: string) {
     setNominees((current) =>
@@ -193,22 +207,74 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
               <p className="eyebrow">
                 {mode === 'one-phone' ? 'Pick a genre' : 'Choose four to put to the room'}
               </p>
-              <div className="choices">
-                {GENRES.map((g) => (
-                  <button
-                    key={g.id}
-                    type="button"
-                    className="choice"
-                    data-picked={nominees.includes(g.id)}
-                    onClick={() =>
-                      mode === 'one-phone' ? send({ t: 'chooseGenre', genreId: g.id }) : toggleNominee(g.id)
-                    }
-                  >
-                    <span className="choice__emoji">{g.emoji}</span>
-                    <span className="choice__label">{g.label}</span>
+
+              <form
+                className="row"
+                style={{ gap: '0.5rem' }}
+                onSubmit={async (e) => {
+                  e.preventDefault()
+                  if (!query.trim()) return
+                  setSearching(true)
+                  const found = await searchPlaylists(query, spotify.user?.country ?? 'US').catch(() => [])
+                  setHits(found)
+                  setSearching(false)
+                }}
+              >
+                <input
+                  className="field grow"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Or search Spotify — “90s Bollywood”, “yacht rock”…"
+                />
+                <button type="submit" className="btn btn--ghost" disabled={searching || !query.trim()}>
+                  {searching ? 'Looking…' : 'Search'}
+                </button>
+                {hits && (
+                  <button type="button" className="btn btn--ghost" onClick={() => { setHits(null); setQuery('') }}>
+                    Clear
                   </button>
-                ))}
-              </div>
+                )}
+              </form>
+
+              {hits && (
+                hits.length === 0 ? (
+                  <p className="muted tiny">Nothing came back for that. Try different words.</p>
+                ) : (
+                  <div className="choices">
+                    {hits.map((h) => (
+                      <GenreCard
+                        key={h.id}
+                        emoji="🎧"
+                        label={h.name}
+                        note={`${h.owner}${h.tracks ? ` · ${h.tracks} songs` : ''}`}
+                        picked={picked === `playlist:${h.id}`}
+                        onPick={() => choose({ id: `playlist:${h.id}`, label: h.name, emoji: '🎧' })}
+                        onGo={() => send({ t: 'start' })}
+                      />
+                    ))}
+                  </div>
+                )
+              )}
+
+              {!hits && (
+                <div className="choices">
+                  {GENRES.map((g) => (
+                    <GenreCard
+                      key={g.id}
+                      emoji={g.emoji}
+                      label={g.label}
+                      picked={mode === 'one-phone' ? picked === g.id : nominees.includes(g.id)}
+                      // Nominating four is a multi-select, so no go-arrow there.
+                      onPick={() =>
+                        mode === 'one-phone'
+                          ? choose({ id: g.id, label: g.label, emoji: g.emoji })
+                          : toggleNominee(g.id)
+                      }
+                      onGo={mode === 'one-phone' ? () => send({ t: 'start' }) : undefined}
+                    />
+                  ))}
+                </div>
+              )}
               {mode !== 'one-phone' && (
                 <button
                   type="button"
@@ -230,17 +296,16 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
                   const tally = view.voteCounts[g.id] ?? 0
                   const leader = Math.max(0, ...Object.values(view.voteCounts))
                   return (
-                    <button
+                    <GenreCard
                       key={g.id}
-                      type="button"
-                      className="choice"
-                      data-won={view.voteClosed && tally === leader && tally > 0}
-                      onClick={() => send({ t: 'chooseGenre', genreId: g.id })}
-                    >
-                      <span className="choice__emoji">{g.emoji}</span>
-                      <span className="choice__label">{g.label}</span>
-                      <span className="choice__tally">{tally} vote{tally === 1 ? '' : 's'}</span>
-                    </button>
+                      emoji={g.emoji}
+                      label={g.label}
+                      note={`${tally} vote${tally === 1 ? '' : 's'}`}
+                      won={view.voteClosed && tally === leader && tally > 0}
+                      picked={picked === g.id}
+                      onPick={() => choose(g)}
+                      onGo={() => send({ t: 'start' })}
+                    />
                   )
                 })}
               </div>
@@ -293,6 +358,14 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
                   disabled={round.clip.status === 'ended'}
                 >
                   {canPlay ? '▶ Play' : '❚❚ Pause'}
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => send({ t: 'replay' })}
+                  title="Play the same clue again, same points"
+                >
+                  ↻ Again
                 </button>
                 <button
                   type="button"

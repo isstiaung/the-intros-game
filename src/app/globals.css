@@ -312,18 +312,54 @@ button { font: inherit; color: inherit; }
   position: relative;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 0.35rem;
-  padding: 1rem;
   border: var(--edge);
   border-radius: 16px;
   background: var(--ink-2);
   box-shadow: var(--pop-sm);
-  cursor: pointer;
-  text-align: left;
+  overflow: hidden;
   transition: transform 0.1s ease, background 0.1s ease;
 }
-.choice:hover:not(:disabled) { transform: translateY(-3px); }
+.choice:hover { transform: translateY(-3px); }
+
+/* The tappable body of the card. */
+.choice__face {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.35rem;
+  padding: 1rem;
+  border: none;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+}
+
+/* Grows out of the chosen card, so the next step is where the tap was. */
+.choice__go {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  width: 100%;
+  padding: 0.6rem;
+  border: none;
+  border-top: 3px solid var(--ink);
+  background: var(--shock);
+  color: var(--bone);
+  font-family: var(--font-display), Impact, sans-serif;
+  font-size: 0.85rem;
+  text-transform: uppercase;
+  cursor: pointer;
+  animation: growIn 0.16s ease-out both;
+}
+.choice__go:hover { filter: brightness(1.1); }
+
+@keyframes growIn {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: none; }
+}
 .choice[data-picked='true'] { background: var(--volt); color: var(--ink); }
 .choice[data-won='true'] { background: var(--sun); color: var(--ink); }
 .choice__emoji { font-size: 1.7rem; line-height: 1; }

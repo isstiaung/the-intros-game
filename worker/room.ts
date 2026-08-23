@@ -20,7 +20,7 @@ interface RoomState {
   genreOptions: GenreOption[]
   votes: Record<string, string>
   voteClosed: boolean
-  chosenGenreId: string | null
+  chosenGenre: GenreOption | null
   queue: Track[]
   round: RoundState | null
   error: string | null
@@ -41,7 +41,7 @@ function freshState(code: string): RoomState {
     genreOptions: [],
     votes: {},
     voteClosed: false,
-    chosenGenreId: null,
+    chosenGenre: null,
     queue: [],
     round: null,
     error: null,
@@ -260,7 +260,7 @@ export class RoomDO extends DurableObject {
           .map(toOption)
         s.votes = {}
         s.voteClosed = false
-        s.chosenGenreId = null
+        s.chosenGenre = null
         s.phase = 'genre'
         break
       }
@@ -276,16 +276,23 @@ export class RoomDO extends DurableObject {
         break
       }
       case 'chooseGenre': {
-        // The host's veto: they settle it regardless of the tally.
-        if (!isHost || !GENRE_BY_ID.has(msg.genreId)) return
-        s.chosenGenreId = msg.genreId
+        // The host's veto: they settle it regardless of the tally. The option
+        // arrives whole so a searched playlist works the same as a curated genre.
+        if (!isHost) return
+        const option = msg.option
+        if (!option?.id || !option.label) return
+        s.chosenGenre = {
+          id: String(option.id).slice(0, 120),
+          label: String(option.label).slice(0, 60),
+          emoji: String(option.emoji ?? '🎵').slice(0, 8),
+        }
         s.voteClosed = true
         break
       }
 
       /* ---- play ---- */
       case 'start': {
-        if (!isHost || !s.chosenGenreId) return
+        if (!isHost || !s.chosenGenre) return
         // The host's browser is now off building the queue; show everyone that.
         s.phase = 'loading'
         s.error = null
@@ -335,9 +342,18 @@ export class RoomDO extends DurableObject {
       case 'extend': {
         if (!isHost || !s.round || isLastRung(s.round.stage)) return
         s.round.stage += 1
+        s.round.take = 0
         s.round.clip = cuedClip(s.round.stage)
         // A longer clue is a fresh shot for everyone, including the wrong guessers.
         s.round.lockedOut = []
+        break
+      }
+      case 'replay': {
+        // The same clue again. Nobody gets a second go at guessing it — the
+        // lockouts and the prize stay exactly where they were.
+        if (!isHost || !s.round) return
+        s.round.take += 1
+        s.round.clip = cuedClip(s.round.stage)
         break
       }
 
@@ -405,7 +421,7 @@ export class RoomDO extends DurableObject {
         s.genreOptions = []
         s.votes = {}
         s.voteClosed = false
-        s.chosenGenreId = null
+        s.chosenGenre = null
         s.error = null
         break
       }
@@ -447,6 +463,7 @@ export class RoomDO extends DurableObject {
     return {
       index,
       stage: 0,
+      take: 0,
       clip: cuedClip(0),
       buzzes: [],
       lockedOut: [],
@@ -469,7 +486,7 @@ export class RoomDO extends DurableObject {
       if (genreId in voteCounts) voteCounts[genreId] += 1
     }
 
-    const chosen = s.chosenGenreId ? GENRE_BY_ID.get(s.chosenGenreId) : null
+    const chosen = s.chosenGenre
     const revealed = s.phase === 'reveal' || s.phase === 'finished' ? track : null
 
     return {
@@ -485,7 +502,7 @@ export class RoomDO extends DurableObject {
       yourVote: s.votes[session.playerId] ?? null,
       votesIn: Object.keys(s.votes).length,
       voteClosed: s.voteClosed,
-      chosenGenre: chosen ? toOption(chosen) : null,
+      chosenGenre: chosen,
       round,
       totalRounds: Math.min(s.queue.length || ROUNDS_PER_GAME, ROUNDS_PER_GAME),
       // The host needs the answer in hand to judge; players must not see it.

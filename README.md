@@ -16,6 +16,10 @@ it, the host hands out more — and the prize shrinks as the clue grows.
 | the lot (30s) | **2** |
 | a wrong answer, at any point | **−5** |
 
+**Again** replays the current clue from the top without moving up the ladder —
+same length, same points, same lockouts. Useful when the room was still talking
+over the first play.
+
 Guessing happens out loud, not in the app. In the modes with phones, the buzzer
 only settles *who got in first* — the answer is still shouted across the room.
 
@@ -48,6 +52,14 @@ tap "I'm Dave" and inherit that score.
 The host nominates four genres, the room votes, and the tally is shown — but the
 host has the veto and can overrule it, which is the point of the format. In One
 Phone mode there's no vote; the host just picks.
+
+Beyond the curated list, the host can **search Spotify** for a playlist to play
+from — "90s Bollywood", "yacht rock", anything nameable — which is how the game
+reaches genres nobody thought to curate. Spotify's own genre-seed and
+recommendation endpoints are deprecated for new apps, so playlists are the route.
+
+Choosing grows a **Start** row inside the chosen card, so the thing you tapped is
+the thing that carries you forward.
 
 Genres are built from curated seed artists rather than a raw genre search,
 because a party game needs songs people can actually name in three seconds.
