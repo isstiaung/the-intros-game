@@ -89,10 +89,11 @@ squarely within its own terms.
 - One **Durable Object per room code** — the ephemeral shared state and the
   WebSocket hub. No database; a room evicts itself after six idle hours
 - **localStorage** holds player identity and the Spotify link, so a refresh, a
-  new tab or a locked phone all pick up where they left off. The link expires
-  after 30 days, and **Unlink** on the host screen ends it immediately — which
-  serves the borrowed-laptop case better than making every host log in again
-  each time they open a tab
+  new tab or a locked phone all pick up where they left off. The link expires on
+  disuse — six months untouched — rather than on age, so hosting every few weeks
+  never costs a re-login while a forgotten browser still lets go. **Unlink** on
+  the host screen ends it immediately, which serves the borrowed-laptop case
+  better than making every host log in again each session
 - `worker/index.ts` routes `/ws/<CODE>` to the room and hands everything else to Next
 
 ```

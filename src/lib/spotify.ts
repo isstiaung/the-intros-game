@@ -17,13 +17,16 @@ const API = 'https://api.spotify.com/v1'
  * SDK), and the real case — hosting from someone else's laptop — is better
  * served by the Unlink button than by punishing every session.
  *
- * The link still expires, so an abandoned browser does not hold a working
- * Spotify session forever.
+ * The link expires on disuse rather than on age: hosting every few weeks should
+ * never cost a re-login, while a browser nobody touches again lets go by itself.
  */
 const STORE = 'intros:spotify'
 
-/** How long a link survives without the user logging in again. */
-const MAX_LINK_AGE_MS = 30 * 24 * 60 * 60 * 1000
+/** A link dies after this long untouched. Any use pushes it back. */
+const INACTIVITY_MS = 180 * 24 * 60 * 60 * 1000
+
+/** Don't rewrite storage on every read; an hour's resolution is plenty. */
+const TOUCH_EVERY_MS = 60 * 60 * 1000
 const VERIFIER = 'intros:spotify:verifier'
 const RETURN_TO = 'intros:spotify:return'
 
@@ -54,8 +57,10 @@ interface StoredAuth {
   refreshToken: string
   /** Epoch ms. */
   expiresAt: number
-  /** Epoch ms the user last actually logged in, for the hard expiry. */
+  /** Epoch ms of the real login, kept for reference. */
   linkedAt: number
+  /** Epoch ms the link was last used. The expiry measures from here. */
+  lastUsedAt: number
 }
 
 export interface SpotifyUser {
@@ -130,6 +135,7 @@ export async function completeLogin(code: string): Promise<string> {
     refreshToken: body.refresh_token,
     expiresAt: Date.now() + body.expires_in * 1000,
     linkedAt: Date.now(),
+    lastUsedAt: Date.now(),
   })
   sessionStorage.removeItem(VERIFIER)
   return sessionStorage.getItem(RETURN_TO) ?? '/'
@@ -149,14 +155,16 @@ function read(): StoredAuth | null {
     if (!raw) return null
     const auth = JSON.parse(raw) as StoredAuth
 
-    // Links from before linkedAt existed are treated as fresh rather than
+    // Records written by earlier builds are treated as just-used rather than
     // logging everyone out on deploy.
     const linkedAt = auth.linkedAt ?? Date.now()
-    if (Date.now() - linkedAt > MAX_LINK_AGE_MS) {
+    const lastUsedAt = auth.lastUsedAt ?? linkedAt
+
+    if (Date.now() - lastUsedAt > INACTIVITY_MS) {
       logout()
       return null
     }
-    return { ...auth, linkedAt }
+    return { ...auth, linkedAt, lastUsedAt }
   } catch {
     return null
   }
@@ -178,6 +186,12 @@ export const isLinked = () => read() !== null
 export async function getToken(): Promise<string | null> {
   const auth = read()
   if (!auth) return null
+
+  // Using the link keeps it alive.
+  if (Date.now() - auth.lastUsedAt > TOUCH_EVERY_MS) {
+    store({ ...auth, lastUsedAt: Date.now() })
+  }
+
   if (Date.now() < auth.expiresAt - 60_000) return auth.accessToken
 
   const res = await fetch(TOKEN, {
@@ -200,8 +214,8 @@ export async function getToken(): Promise<string | null> {
     // Spotify only sometimes rotates the refresh token.
     refreshToken: body.refresh_token ?? auth.refreshToken,
     expiresAt: Date.now() + body.expires_in * 1000,
-    // Refreshing does not restart the clock; the hard expiry is from real login.
     linkedAt: auth.linkedAt,
+    lastUsedAt: Date.now(),
   }
   store(next)
   return next.accessToken
