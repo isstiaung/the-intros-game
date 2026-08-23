@@ -72,8 +72,22 @@ export function SpotifyGate({ spotify }: Props) {
   }
 
   return (
-    <span className={`pill ${spotify.state === 'ready' ? 'pill--go' : ''}`} style={{ alignSelf: 'flex-start' }}>
-      {spotify.state === 'ready' ? `Spotify ready · ${spotify.user?.name ?? ''}` : 'Waking the player…'}
-    </span>
+    <div className="row" style={{ gap: '0.5rem' }}>
+      <span className={`pill ${spotify.state === 'ready' ? 'pill--go' : ''}`}>
+        {spotify.state === 'ready' ? `Spotify ready · ${spotify.user?.name ?? ''}` : 'Waking the player…'}
+      </span>
+      {/* The way off a borrowed laptop, without making every host log in twice. */}
+      <button
+        type="button"
+        className="btn btn--ghost"
+        style={{ padding: '0.25rem 0.7rem', fontSize: '0.68rem' }}
+        onClick={() => {
+          logout()
+          location.reload()
+        }}
+      >
+        Unlink
+      </button>
+    </div>
   )
 }

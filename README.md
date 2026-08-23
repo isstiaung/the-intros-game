@@ -88,10 +88,11 @@ squarely within its own terms.
 - **Next.js 15** (App Router) on **Cloudflare Workers**, via `@opennextjs/cloudflare`
 - One **Durable Object per room code** — the ephemeral shared state and the
   WebSocket hub. No database; a room evicts itself after six idle hours
-- **localStorage** holds only player identity, so a refresh or a phone locking
-  rejoins the same seat with its score intact. Spotify tokens go in
-  **sessionStorage** instead — the refresh token is long-lived, so it dies with
-  the tab rather than leaving a usable session on a borrowed laptop
+- **localStorage** holds player identity and the Spotify link, so a refresh, a
+  new tab or a locked phone all pick up where they left off. The link expires
+  after 30 days, and **Unlink** on the host screen ends it immediately — which
+  serves the borrowed-laptop case better than making every host log in again
+  each time they open a tab
 - `worker/index.ts` routes `/ws/<CODE>` to the room and hands everything else to Next
 
 ```

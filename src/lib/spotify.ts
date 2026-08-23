@@ -7,16 +7,23 @@ const TOKEN = 'https://accounts.spotify.com/api/token'
 const API = 'https://api.spotify.com/v1'
 
 /**
- * Spotify tokens live in sessionStorage, not localStorage.
+ * Spotify tokens persist in localStorage, so linking survives new tabs and
+ * restarts — you start a room per party, and re-authenticating every time was
+ * unbearable.
  *
- * The refresh token is long-lived, so leaving it in localStorage would keep a
- * usable Spotify session on the machine indefinitely — bad on a shared or
- * borrowed laptop, and a fatter prize for any XSS. sessionStorage survives a
- * refresh but dies with the tab. The player's own name and id stay in
- * localStorage: that is not sensitive, and rejoining a room after closing the
- * tab is worth keeping.
+ * sessionStorage was tried and reverted: it is scoped per tab, so opening a new
+ * one to start a room meant logging in again. The threat it guarded against is
+ * thin here (no user-supplied HTML, no third-party scripts but Spotify's own
+ * SDK), and the real case — hosting from someone else's laptop — is better
+ * served by the Unlink button than by punishing every session.
+ *
+ * The link still expires, so an abandoned browser does not hold a working
+ * Spotify session forever.
  */
 const STORE = 'intros:spotify'
+
+/** How long a link survives without the user logging in again. */
+const MAX_LINK_AGE_MS = 30 * 24 * 60 * 60 * 1000
 const VERIFIER = 'intros:spotify:verifier'
 const RETURN_TO = 'intros:spotify:return'
 
@@ -47,6 +54,8 @@ interface StoredAuth {
   refreshToken: string
   /** Epoch ms. */
   expiresAt: number
+  /** Epoch ms the user last actually logged in, for the hard expiry. */
+  linkedAt: number
 }
 
 export interface SpotifyUser {
@@ -120,6 +129,7 @@ export async function completeLogin(code: string): Promise<string> {
     accessToken: body.access_token,
     refreshToken: body.refresh_token,
     expiresAt: Date.now() + body.expires_in * 1000,
+    linkedAt: Date.now(),
   })
   sessionStorage.removeItem(VERIFIER)
   return sessionStorage.getItem(RETURN_TO) ?? '/'
@@ -127,7 +137,7 @@ export async function completeLogin(code: string): Promise<string> {
 
 function store(auth: StoredAuth) {
   try {
-    sessionStorage.setItem(STORE, JSON.stringify(auth))
+    localStorage.setItem(STORE, JSON.stringify(auth))
   } catch {
     /* storage disabled; the session still works until reload */
   }
@@ -135,8 +145,18 @@ function store(auth: StoredAuth) {
 
 function read(): StoredAuth | null {
   try {
-    const raw = sessionStorage.getItem(STORE)
-    return raw ? (JSON.parse(raw) as StoredAuth) : null
+    const raw = localStorage.getItem(STORE)
+    if (!raw) return null
+    const auth = JSON.parse(raw) as StoredAuth
+
+    // Links from before linkedAt existed are treated as fresh rather than
+    // logging everyone out on deploy.
+    const linkedAt = auth.linkedAt ?? Date.now()
+    if (Date.now() - linkedAt > MAX_LINK_AGE_MS) {
+      logout()
+      return null
+    }
+    return { ...auth, linkedAt }
   } catch {
     return null
   }
@@ -144,9 +164,9 @@ function read(): StoredAuth | null {
 
 export function logout() {
   try {
-    sessionStorage.removeItem(STORE)
-    // Clear any token left in localStorage by an earlier build.
     localStorage.removeItem(STORE)
+    // Clear the sessionStorage key a previous build wrote to.
+    sessionStorage.removeItem(STORE)
   } catch {
     /* nothing to clear */
   }
@@ -180,6 +200,8 @@ export async function getToken(): Promise<string | null> {
     // Spotify only sometimes rotates the refresh token.
     refreshToken: body.refresh_token ?? auth.refreshToken,
     expiresAt: Date.now() + body.expires_in * 1000,
+    // Refreshing does not restart the clock; the hard expiry is from real login.
+    linkedAt: auth.linkedAt,
   }
   store(next)
   return next.accessToken
