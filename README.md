@@ -20,6 +20,12 @@ it, the host hands out more — and the prize shrinks as the clue grows.
 same length, same points, same lockouts. Useful when the room was still talking
 over the first play.
 
+**Stop** in the header gets you out of a game in progress, three ways: *different
+music* keeps everyone's scores and returns to the genres, *finish and show
+scores* crowns whoever is ahead, and *back to the lobby* wipes the scores and
+starts the night over. It sits away from the game controls and asks first,
+because ending a party game by mis-tap would be miserable.
+
 Guessing happens out loud, not in the app. In the modes with phones, the buzzer
 only settles *who got in first* — the answer is still shouted across the room.
 

@@ -127,7 +127,10 @@ export type ClientMessage =
   | { t: 'dock'; playerId: string }
   | { t: 'reveal' }
   | { t: 'next' }
-  | { t: 'restart' }
+  // Ways out of a game in progress, all host-only.
+  | { t: 'backToGenre' }   // keep the scores, pick different music
+  | { t: 'endGame' }       // stop here and crown whoever is ahead
+  | { t: 'restart' }       // back to the lobby, scores wiped
 
 export type ServerMessage =
   | { t: 'state'; view: RoomView }

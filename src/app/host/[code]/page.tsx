@@ -28,6 +28,7 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
   const [query, setQuery] = useState('')
   const [hits, setHits] = useState<PlaylistHit[] | null>(null)
   const [searching, setSearching] = useState(false)
+  const [stopping, setStopping] = useState(false)
 
   useEffect(() => setName(readIdentity().name || 'Host'), [])
 
@@ -134,10 +135,60 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
               Round {(round?.index ?? 0) + 1}/{view.totalRounds}
             </span>
           )}
+          {view.phase !== 'lobby' && view.phase !== 'finished' && (
+            <button
+              type="button"
+              className="btn btn--ghost"
+              style={{ padding: '0.3rem 0.8rem', fontSize: '0.7rem' }}
+              onClick={() => setStopping((open) => !open)}
+            >
+              {stopping ? 'Close' : 'Stop'}
+            </button>
+          )}
         </div>
       </header>
 
       <SpotifyGate spotify={spotify} />
+
+      {/*
+        Stopping mid-party is destructive and easy to hit by accident, so it
+        lives away from the game controls and asks what kind of stop you mean.
+      */}
+      {stopping && (
+        <section className="panel stack">
+          <p className="eyebrow">Stop the game</p>
+          <div className="row">
+            <button
+              type="button"
+              className="btn btn--go"
+              onClick={() => { send({ t: 'backToGenre' }); setStopping(false) }}
+            >
+              Different music
+            </button>
+            <button
+              type="button"
+              className="btn btn--gold"
+              onClick={() => { send({ t: 'endGame' }); setStopping(false) }}
+            >
+              Finish and show scores
+            </button>
+            <button
+              type="button"
+              className="btn btn--hot"
+              onClick={() => { send({ t: 'restart' }); setStopping(false) }}
+            >
+              Back to the lobby
+            </button>
+            <button type="button" className="btn btn--ghost" onClick={() => setStopping(false)}>
+              Keep playing
+            </button>
+          </div>
+          <p className="muted tiny">
+            Different music keeps everyone&rsquo;s scores and sends you back to the genres. Back to the
+            lobby wipes the scores and starts the night over.
+          </p>
+        </section>
+      )}
 
       {view.error && <p className="notice">{view.error}</p>}
 
@@ -475,9 +526,14 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
             {[...players].sort((a, b) => b.score - a.score)[0]?.name ?? 'Nobody'} wins
           </h2>
           <Scoreboard players={players} round={null} hostId={view.hostId} />
-          <button type="button" className="btn btn--go btn--big" onClick={() => send({ t: 'restart' })}>
-            Go again
-          </button>
+          <div className="row" style={{ justifyContent: 'center' }}>
+            <button type="button" className="btn btn--go btn--big" onClick={() => send({ t: 'backToGenre' })}>
+              Another round, same scores
+            </button>
+            <button type="button" className="btn btn--ghost" onClick={() => send({ t: 'restart' })}>
+              Start over
+            </button>
+          </div>
         </section>
       )}
     </main>

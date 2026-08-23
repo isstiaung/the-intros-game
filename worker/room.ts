@@ -412,6 +412,27 @@ export class RoomDO extends DurableObject {
         }
         break
       }
+      case 'backToGenre': {
+        // Abandon this queue but keep the night going: same players, same
+        // scores, different music.
+        if (!isHost) return
+        s.phase = 'genre'
+        s.round = null
+        s.queue = []
+        s.genreOptions = []
+        s.votes = {}
+        s.voteClosed = false
+        s.chosenGenre = null
+        s.error = null
+        break
+      }
+      case 'endGame': {
+        // Stop short and crown whoever is ahead.
+        if (!isHost) return
+        s.phase = 'finished'
+        s.round = null
+        break
+      }
       case 'restart': {
         if (!isHost) return
         for (const p of s.players) p.score = 0
