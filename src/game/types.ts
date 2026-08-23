@@ -118,6 +118,9 @@ export type ClientMessage =
   | { t: 'play' }
   | { t: 'pause' }
   | { t: 'clipEnded' }
+  // Sound actually started on the host's device; restart the shared countdown
+  // from here so it matches what the room can hear.
+  | { t: 'clipStarted' }
   | { t: 'extend' }
   // Play the same clue again from the top, without moving up the ladder.
   | { t: 'replay' }

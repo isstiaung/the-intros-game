@@ -331,6 +331,16 @@ export class RoomDO extends DurableObject {
         this.freezeClip()
         break
       }
+      case 'clipStarted': {
+        // Spotify has a round trip and a buffer between "play" and audio. The
+        // countdown is only honest if it starts when the room can hear
+        // something, so the host reports the real start and we re-stamp.
+        if (!isHost || !s.round) return
+        const clip = s.round.clip
+        if (clip.status !== 'playing' || clip.elapsedMs > 0) return
+        clip.since = Date.now()
+        break
+      }
       case 'clipEnded': {
         if (!s.round) return
         const clip = s.round.clip

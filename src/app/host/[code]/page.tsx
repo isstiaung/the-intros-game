@@ -42,6 +42,7 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
   const elapsed = useClipClock(round?.clip ?? null, serverNow)
 
   const handleEnded = useCallback(() => send({ t: 'clipEnded' }), [send])
+  const handleStarted = useCallback(() => send({ t: 'clipStarted' }), [send])
 
   // The host is the only device that makes a sound, so one Premium account
   // covers the whole room and players never sign into anything.
@@ -53,6 +54,8 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
     roundKey: `${round?.index ?? -1}:${round?.stage ?? -1}:${round?.take ?? 0}`,
     serverNow,
     onEnded: handleEnded,
+    getPlaybackState: spotify.getPlaybackState,
+    onStarted: handleStarted,
   })
 
   // A new song (or a longer clue) puts the cover back.

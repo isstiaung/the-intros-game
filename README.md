@@ -82,11 +82,30 @@ Only the host logs in, and they need **Spotify Premium**: the SDK refuses to
 stream to a Free account. That is Spotify's licensing rule, not a setting.
 Players need nothing at all.
 
-A new Spotify app sits in Development Mode, which limits logins to 25 accounts
-added under User Management — but that never bites here. The account that owns
-the app is allowed automatically, and the host is the only person who logs in.
-User Management only matters if someone else wants to host from their own
-account.
+The countdown is timed against **real audio, not the play request**. Asking
+Spotify to play and hearing sound are different moments — a round trip plus
+buffering — and at a three-second clue that gap is a sizeable slice of the clue
+spent in silence. The host waits for Spotify to report playback, then the server
+re-stamps the shared clock, so the countdown everyone sees matches what the room
+can hear.
+
+### The development-mode ceiling
+
+A new Spotify app sits in Development Mode: **five allowlisted accounts**, added
+under User Management, plus the app owner who is exempt. Only the host ever logs
+in, so a single party is unaffected — players sign into nothing and a room holds
+as many of them as you like.
+
+What it does cap is **how many people can host**. Roughly six, and that is a
+hard ceiling: since 15 May 2025 Spotify grants Extended Quota Mode only to
+organisations, requiring a registered business, a launched service, **250k
+monthly active users** and commercial viability. A hobby party game does not
+qualify, and there is no route that makes it qualify.
+
+If you ever want strangers hosting their own games, the only workable answer is
+for each host to register their own Spotify app and supply their own client ID —
+every person is then the exempt owner of their own app. Clunky, but it is the
+one path that scales.
 
 Nothing is stored. The queue is built in the host's browser with their own
 token, lives in the room for one game, and dies with it. No access token ever

@@ -21,10 +21,16 @@ declare global {
   }
 }
 
+interface SpotifyPlaybackState {
+  paused: boolean
+  position: number
+}
+
 interface SpotifyPlayer {
   connect(): Promise<boolean>
   disconnect(): void
   addListener(event: string, cb: (payload: never) => void): void
+  getCurrentState(): Promise<SpotifyPlaybackState | null>
 }
 
 let sdkPromise: Promise<void> | null = null
@@ -133,7 +139,16 @@ export function useSpotify(enabled: boolean) {
 
   const refresh = useCallback(() => setLinked(isLinked()), [])
 
-  return { linked, user, state, deviceId, error, refresh }
+  /** Spotify's own view of playback, used to time the clip against real audio. */
+  const getPlaybackState = useCallback(async () => {
+    try {
+      return (await playerRef.current?.getCurrentState()) ?? null
+    } catch {
+      return null
+    }
+  }, [])
+
+  return { linked, user, state, deviceId, error, refresh, getPlaybackState }
 }
 
 /* ------------------------------------------------------------------ */
@@ -145,6 +160,10 @@ interface PlaybackOptions {
   roundKey: string
   serverNow: () => number
   onEnded: () => void
+  /** Spotify's own playback state, for timing the clip against real audio. */
+  getPlaybackState: () => Promise<{ paused: boolean; position: number } | null>
+  /** Fires the moment sound actually starts, so the countdown can be re-stamped. */
+  onStarted: () => void
 }
 
 /**
@@ -154,15 +173,21 @@ interface PlaybackOptions {
  * more of the same opening, not a continuation — so the clip really is the
  * intro rather than an arbitrary excerpt.
  */
-export function useSpotifyPlayback({ deviceId, track, clip, roundKey, serverNow, onEnded }: PlaybackOptions) {
+export function useSpotifyPlayback({
+  deviceId, track, clip, roundKey, serverNow, onEnded, getPlaybackState, onStarted,
+}: PlaybackOptions) {
   const startedRef = useRef<string | null>(null)
   const endedRef = useRef(false)
+  const confirmedRef = useRef<string | null>(null)
   const endedCb = useRef(onEnded)
+  const startedCb = useRef(onStarted)
   endedCb.current = onEnded
+  startedCb.current = onStarted
 
   useEffect(() => {
     startedRef.current = null
     endedRef.current = false
+    confirmedRef.current = null
   }, [roundKey])
 
   useEffect(() => {
@@ -173,20 +198,45 @@ export function useSpotifyPlayback({ deviceId, track, clip, roundKey, serverNow,
       return
     }
 
-    const elapsed = elapsedFrom(clip, serverNow())
-    if (startedRef.current !== roundKey) {
+    let cancelled = false
+    let frame = 0
+
+    const firstPlay = startedRef.current !== roundKey
+    if (firstPlay) {
       startedRef.current = roundKey
       void playTrack(deviceId, track.uri, 0)
+
+      /*
+       * Asking Spotify to play and hearing sound are not the same moment: the
+       * request is a round trip and the track still has to buffer. Left alone a
+       * three-second clue would spend a chunk of itself in silence while the
+       * countdown ran. Wait for Spotify to report real playback, then have the
+       * server re-stamp the clock so the countdown matches the audio.
+       */
+      void (async () => {
+        for (let i = 0; i < 60 && !cancelled; i++) {
+          const state = await getPlaybackState()
+          if (state && !state.paused) {
+            if (confirmedRef.current !== roundKey) {
+              confirmedRef.current = roundKey
+              startedCb.current()
+            }
+            return
+          }
+          await new Promise((r) => setTimeout(r, 50))
+        }
+      })()
+    } else if (confirmedRef.current !== roundKey) {
+      // Re-stamped clock arriving for a clip already rolling: leave it alone.
     } else {
-      void resume(deviceId, elapsed)
+      void resume(deviceId, elapsedFrom(clip, serverNow()))
     }
 
-    // Stop on the rung's limit. The server is authoritative, but the host's
-    // device is what has to physically go quiet.
-    let frame = 0
+    // Stop on the rung's limit. The server is authoritative, but this device is
+    // the one that has to physically go quiet.
     const watch = () => {
-      const now = elapsedFrom(clip, serverNow())
-      if (now >= clip.limitMs) {
+      if (cancelled) return
+      if (elapsedFrom(clip, serverNow()) >= clip.limitMs) {
         if (!endedRef.current) {
           endedRef.current = true
           void pausePlayback(deviceId)
@@ -197,6 +247,10 @@ export function useSpotifyPlayback({ deviceId, track, clip, roundKey, serverNow,
       frame = requestAnimationFrame(watch)
     }
     frame = requestAnimationFrame(watch)
-    return () => cancelAnimationFrame(frame)
-  }, [deviceId, track, clip, roundKey, serverNow])
+
+    return () => {
+      cancelled = true
+      cancelAnimationFrame(frame)
+    }
+  }, [deviceId, track, clip, roundKey, serverNow, getPlaybackState])
 }
