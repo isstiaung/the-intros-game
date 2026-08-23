@@ -23,6 +23,7 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
   const [flash, setFlash] = useState(false)
   const [nominees, setNominees] = useState<string[]>([])
   const [rosterName, setRosterName] = useState('')
+  const [peeked, setPeeked] = useState(false)
 
   useEffect(() => setName(readIdentity().name || 'Host'), [])
 
@@ -48,6 +49,10 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
     serverNow,
     onEnded: handleEnded,
   })
+
+  // A new song (or a longer clue) puts the cover back.
+  const roundStage = `${view?.round?.index ?? -1}:${view?.round?.stage ?? -1}`
+  useEffect(() => setPeeked(false), [roundStage])
 
   const mode = view?.mode ?? 'one-phone'
   const copy = MODE_COPY[mode]
@@ -302,12 +307,31 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
                 </button>
               </div>
 
-              {/* The host always sees the answer — they have to judge it. */}
-              {view.track && (
-                <p className="muted tiny">
-                  Answer: <strong style={{ color: 'var(--bone)' }}>{view.track.name}</strong> — {view.track.artist}
-                </p>
-              )}
+              {/*
+                Hosts play too, so the answer stays covered until they ask for
+                it. Peeking only spoils a round they had already lost: if they
+                recognised the song they can judge without looking, and if they
+                didn't, they weren't scoring it anyway.
+              */}
+              {view.track &&
+                (peeked ? (
+                  <p className="muted tiny">
+                    <span className="pill pill--gold" style={{ marginRight: '0.5rem' }}>Peeked</span>
+                    <strong style={{ color: 'var(--bone)' }}>{view.track.name}</strong> — {view.track.artist}
+                  </p>
+                ) : (
+                  <div className="row" style={{ gap: '0.6rem' }}>
+                    <p className="muted tiny" style={{ margin: 0 }}>Answer hidden so you can play too.</p>
+                    <button
+                      type="button"
+                      className="btn btn--ghost"
+                      style={{ padding: '0.3rem 0.8rem', fontSize: '0.72rem' }}
+                      onClick={() => setPeeked(true)}
+                    >
+                      Peek
+                    </button>
+                  </div>
+                ))}
             </div>
           </div>
 

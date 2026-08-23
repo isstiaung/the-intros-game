@@ -19,6 +19,11 @@ it, the host hands out more — and the prize shrinks as the clue grows.
 Guessing happens out loud, not in the app. In the modes with phones, the buzzer
 only settles *who got in first* — the answer is still shouted across the room.
 
+The host can play too: the answer stays covered on their screen until they tap
+**Peek**, and a new song or a longer clue covers it again. Peeking only spoils a
+round they had already lost — if they recognised the song they can judge without
+looking, and if they didn't, they were not going to score it anyway.
+
 ## Two ways to play
 
 The host switches between these at any time, mid-game, without losing scores or
