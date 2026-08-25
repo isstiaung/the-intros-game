@@ -133,10 +133,16 @@ organisations, requiring a registered business, a launched service, **250k
 monthly active users** and commercial viability. A hobby party game does not
 qualify, and there is no route that makes it qualify.
 
-If you ever want strangers hosting their own games, the only workable answer is
-for each host to register their own Spotify app and supply their own client ID —
-every person is then the exempt owner of their own app. Clunky, but it is the
-one path that scales.
+**`/setup` is how anyone gets past that.** A host points the app at their own
+Spotify app — three steps, no secret — and the allowlist becomes theirs rather
+than the deployment owner's, since everyone is the exempt owner of their own
+app. Their client ID lives in their browser and never reaches the server, and
+the redirect URI on the page is built from the current origin, so a fork shows
+its own.
+
+Self-hosting is the other route: set `NEXT_PUBLIC_SPOTIFY_CLIENT_ID` and every
+host on that deployment is covered without touching `/setup`. A host's own ID
+always wins over the deployment's.
 
 Nothing is stored. The queue is built in the host's browser with their own
 token, lives in the room for one game, and dies with it. No access token ever
@@ -191,6 +197,10 @@ Metadata lives in `src/app/layout.tsx`, with `manifest.ts`, `robots.ts` and
 layouts and are disallowed in `robots.txt`: they are private and last one party.
 The landing page is the only indexable route and carries `WebApplication`
 JSON-LD. The manifest makes "Add to Home Screen" open the buzzer full-bleed.
+
+## Licence
+
+MIT. See `LICENSE`.
 
 ## Running it
 

@@ -42,14 +42,64 @@ const RETURN_TO = 'intros:spotify:return'
  */
 let runtimeClientId: string | null = null
 
+const CLIENT_ID_KEY = 'intros:spotify:clientId'
+
+/** Spotify client IDs are 32 hex characters; catch paste slips before Spotify does. */
+export const isClientId = (value: string) => /^[0-9a-f]{32}$/i.test(value.trim())
+
+/** Set from the server render, as the deployment's own default app. */
 export function setClientId(id: string) {
   if (id) runtimeClientId = id
 }
 
+function storedClientId(): string | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = localStorage.getItem(CLIENT_ID_KEY)
+    return raw && isClientId(raw) ? raw : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Whose Spotify app to authenticate against.
+ *
+ * A host's own app wins, so anyone can run a game on a shared deployment
+ * without being added to its owner's five-account allowlist. Failing that, the
+ * deployment's configured app, which is what a self-hoster sets.
+ */
 export function getClientId(): string {
-  // On the server process.env works directly; in the browser it only holds a
-  // value when one was present at build time (local .env.local, say).
-  return runtimeClientId ?? process.env.NEXT_PUBLIC_SPOTIFY_CLIENT_ID ?? ''
+  return storedClientId() ?? runtimeClientId ?? process.env.NEXT_PUBLIC_SPOTIFY_CLIENT_ID ?? ''
+}
+
+export const usingOwnClientId = () => storedClientId() !== null
+
+/**
+ * Saves a host's own client ID. Tokens are minted by one app and rejected by
+ * any other, so switching apps has to drop them or the next call fails
+ * mysteriously with a 401.
+ */
+export function saveClientId(id: string): boolean {
+  const trimmed = id.trim()
+  if (!isClientId(trimmed)) return false
+  try {
+    if (storedClientId() !== trimmed) logout()
+    localStorage.setItem(CLIENT_ID_KEY, trimmed)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Back to the deployment's own app. */
+export function clearClientId() {
+  try {
+    localStorage.removeItem(CLIENT_ID_KEY)
+    logout()
+  } catch {
+    /* nothing to clear */
+  }
 }
 
 interface StoredAuth {

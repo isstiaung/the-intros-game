@@ -1,6 +1,7 @@
 'use client'
 
-import { beginLogin, getClientId, logout } from '@/lib/spotify'
+import Link from 'next/link'
+import { beginLogin, getClientId, logout, usingOwnClientId } from '@/lib/spotify'
 import type { SpotifyUser } from '@/lib/spotify'
 import type { PlayerState } from '@/lib/useSpotify'
 
@@ -22,9 +23,16 @@ interface Props {
 export function SpotifyGate({ spotify }: Props) {
   if (!getClientId()) {
     return (
-      <p className="notice">
-        No Spotify client ID configured. Set <code>NEXT_PUBLIC_SPOTIFY_CLIENT_ID</code> and redeploy.
-      </p>
+      <div className="panel stack">
+        <p className="eyebrow">Spotify isn’t set up yet</p>
+        <p>The music plays through Spotify, so this needs an app to authenticate against.</p>
+        <Link className="btn btn--go" style={{ alignSelf: 'flex-start' }} href="/setup">
+          Set it up — about two minutes
+        </Link>
+        <p className="muted tiny">
+          Self-hosting? Set <code>NEXT_PUBLIC_SPOTIFY_CLIENT_ID</code> instead and every host is covered.
+        </p>
+      </div>
     )
   }
 
@@ -41,7 +49,14 @@ export function SpotifyGate({ spotify }: Props) {
         >
           Link Spotify
         </button>
-        <p className="muted tiny">Premium is required to stream — that&rsquo;s Spotify&rsquo;s rule, not ours.</p>
+        <p className="muted tiny">
+          Premium is required to stream — that&rsquo;s Spotify&rsquo;s rule, not ours.{' '}
+          {!usingOwnClientId() && (
+            <>
+              Hitting a limit, or want your own quota? <Link href="/setup" style={{ color: 'var(--volt)' }}>use your own Spotify app</Link>.
+            </>
+          )}
+        </p>
       </div>
     )
   }
