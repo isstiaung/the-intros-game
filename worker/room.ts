@@ -4,8 +4,8 @@ import type {
 } from '../src/game/types'
 import { GENRE_BY_ID, toOption } from '../src/game/genres'
 import {
-  MAX_PLAYERS, POINTS_WRONG, ROUNDS_PER_GAME, cleanName, clipMsAtStage, isLastRung, pointsAtStage,
-  type Mode,
+  LADDER, MAX_PLAYERS, POINTS_WRONG, ROUNDS_PER_GAME, cleanName, clipMsAtStage, isLastRung,
+  pointsAtStage, type Mode,
 } from '../src/game/rules'
 
 /** Rooms are ephemeral: an idle one evicts itself rather than lingering. */
@@ -355,6 +355,18 @@ export class RoomDO extends DurableObject {
         s.round.take = 0
         s.round.clip = cuedClip(s.round.stage)
         // A longer clue is a fresh shot for everyone, including the wrong guessers.
+        s.round.lockedOut = []
+        break
+      }
+      case 'setStage': {
+        // Skip ahead to a longer clue. Forward only: dropping back would raise
+        // the prize after the room had already heard more of the song.
+        if (!isHost || !s.round) return
+        const stage = Math.floor(msg.stage)
+        if (!Number.isFinite(stage) || stage <= s.round.stage || stage >= LADDER.length) return
+        s.round.stage = stage
+        s.round.take = 0
+        s.round.clip = cuedClip(stage)
         s.round.lockedOut = []
         break
       }

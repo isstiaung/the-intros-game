@@ -105,6 +105,12 @@ export default function PlayPage({ params }: { params: Promise<{ code: string }>
           <span className={`pill ${status === 'live' ? 'pill--go' : 'pill--hot'}`}>
             {status === 'live' ? 'In' : 'Reconnecting'}
           </span>
+          {/* What you're actually playing — easy to forget mid-round. */}
+          {view.chosenGenre && (view.phase === 'round' || view.phase === 'reveal') && (
+            <span className="pill">
+              {view.chosenGenre.emoji} {view.chosenGenre.label}
+            </span>
+          )}
         </div>
         {me && (
           <span className="row" style={{ gap: '0.5rem' }}>

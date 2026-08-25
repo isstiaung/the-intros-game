@@ -134,9 +134,16 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
             {status === 'live' ? 'On air' : status === 'lost' ? 'Reconnecting' : 'Connecting'}
           </span>
           {(view.phase === 'round' || view.phase === 'reveal') && (
-            <span className="pill pill--gold">
-              Round {(round?.index ?? 0) + 1}/{view.totalRounds}
-            </span>
+            <>
+              {view.chosenGenre && (
+                <span className="pill">
+                  {view.chosenGenre.emoji} {view.chosenGenre.label}
+                </span>
+              )}
+              <span className="pill pill--gold">
+                Round {(round?.index ?? 0) + 1}/{view.totalRounds}
+              </span>
+            </>
           )}
           {view.phase !== 'lobby' && view.phase !== 'finished' && (
             <button
@@ -401,7 +408,7 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
               <div className="stack" style={{ gap: '0.4rem' }}>
                 <p className="eyebrow">Worth right now</p>
                 <p className="display" style={{ fontSize: '2.4rem', color: 'var(--sun)' }}>{pointsAtStage(round.stage)}</p>
-                <Ladder stage={round.stage} />
+                <Ladder stage={round.stage} onJump={(stage) => send({ t: 'setStage', stage })} />
               </div>
 
               <div className="row">

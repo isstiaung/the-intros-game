@@ -435,6 +435,15 @@ button { font: inherit; color: inherit; }
 .rung[data-on='true'] { border-color: var(--sun); background: var(--sun); color: var(--ink); }
 .rung[data-done='true'] { opacity: 0.4; }
 
+/* A rung you can skip to reads as pressable rather than as a label. */
+.rung--jump {
+  cursor: pointer;
+  background: none;
+  border-style: dashed;
+  transition: border-color 0.12s ease, color 0.12s ease, transform 0.12s ease;
+}
+.rung--jump:hover { border-color: var(--sun); color: var(--sun); transform: translateY(-2px); }
+
 .flash { position: fixed; inset: 0; pointer-events: none; background: var(--shock); opacity: 0; z-index: 90; }
 .flash[data-on='true'] { animation: flash 0.42s ease-out; }
 @keyframes flash { from { opacity: 0.75; } to { opacity: 0; } }

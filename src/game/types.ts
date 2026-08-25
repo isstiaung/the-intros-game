@@ -124,6 +124,8 @@ export type ClientMessage =
   | { t: 'extend' }
   // Play the same clue again from the top, without moving up the ladder.
   | { t: 'replay' }
+  // Jump straight to a longer rung, skipping the ones between.
+  | { t: 'setStage'; stage: number }
   | { t: 'buzz' }
   | { t: 'judge'; playerId: string; correct: boolean }
   | { t: 'award'; playerId: string }

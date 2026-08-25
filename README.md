@@ -20,6 +20,10 @@ it, the host hands out more — and the prize shrinks as the clue grows.
 same length, same points, same lockouts. Useful when the room was still talking
 over the first play.
 
+The rungs ahead are tappable: skip a stalled round straight from three seconds
+to ten without walking through every step. Forward only — dropping back would
+raise the prize after the room had already heard more of the song.
+
 **Stop** in the header gets you out of a game in progress, three ways: *different
 music* keeps everyone's scores and returns to the genres, *finish and show
 scores* crowns whoever is ahead, and *back to the lobby* wipes the scores and

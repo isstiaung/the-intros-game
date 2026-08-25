@@ -226,9 +226,13 @@ export function useSpotifyPlayback({
           await new Promise((r) => setTimeout(r, 50))
         }
       })()
-    } else if (confirmedRef.current !== roundKey) {
-      // Re-stamped clock arriving for a clip already rolling: leave it alone.
-    } else {
+    } else if (clip.elapsedMs > 0) {
+      /*
+       * Only a genuine resume seeks. Anything else re-running this effect —
+       * notably the server re-stamping the clock the moment audio starts —
+       * must leave the audio alone, or Spotify seeks back to the top and the
+       * room hears the opening twice.
+       */
       void resume(deviceId, elapsedFrom(clip, serverNow()))
     }
 
