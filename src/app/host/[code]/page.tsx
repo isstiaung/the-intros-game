@@ -1,18 +1,19 @@
 'use client'
 
 import { use, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { GENRES } from '@/game/genres'
+import { GENRE_BY_ID } from '@/game/genres'
 import { LADDER, MODES, MODE_COPY, isLastRung, pointsAtStage, type Mode } from '@/game/rules'
 import { GenreCard } from '@/components/GenreCard'
 import { Ladder } from '@/components/Ladder'
 import { Record as RecordClock } from '@/components/Record'
 import { Reveal } from '@/components/Reveal'
+import type { Track } from '@/game/types'
 import { Scoreboard } from '@/components/Scoreboard'
 import { useClipClock } from '@/lib/useClip'
 import { useSpotify, useSpotifyPlayback } from '@/lib/useSpotify'
-import { buildQueue, searchPlaylists, tracksFromPlaylist, type PlaylistHit } from '@/lib/spotify'
+import { artistQueue, buildQueue, decadeQueue, tracksFromPlaylist } from '@/lib/spotify'
+import { CategoryPicker } from '@/components/CategoryPicker'
 import { SpotifyGate } from '@/components/SpotifyGate'
-import { GENRE_BY_ID } from '@/game/genres'
 import { ROUNDS_PER_GAME } from '@/game/rules'
 import { readIdentity, useRoom } from '@/lib/useRoom'
 
@@ -25,9 +26,6 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
   const [nominees, setNominees] = useState<string[]>([])
   const [rosterName, setRosterName] = useState('')
   const [peeked, setPeeked] = useState(false)
-  const [query, setQuery] = useState('')
-  const [hits, setHits] = useState<PlaylistHit[] | null>(null)
-  const [searching, setSearching] = useState(false)
   const [stopping, setStopping] = useState(false)
 
   useEffect(() => setName(readIdentity().name || 'Host'), [])
@@ -80,14 +78,25 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
     buildingRef.current = key
 
     const market = spotify.user?.country ?? 'US'
-    const chosen = view.chosenGenre
-    const playlistId = chosen.id.startsWith('playlist:') ? chosen.id.slice('playlist:'.length) : null
-    const genre = playlistId ? null : GENRE_BY_ID.get(chosen.id)
-    if (!playlistId && !genre) return
+    const id = view.chosenGenre.id
 
-    const work = playlistId
-      ? tracksFromPlaylist(playlistId, ROUNDS_PER_GAME, market)
-      : buildQueue(genre!, ROUNDS_PER_GAME, market)
+    // The id says where the songs come from: a playlist, a decade, one act, or
+    // a curated genre's seed artists.
+    let work: Promise<Track[]> | null = null
+    if (id.startsWith('playlist:')) {
+      work = tracksFromPlaylist(id.slice('playlist:'.length), ROUNDS_PER_GAME, market)
+    } else if (id.startsWith('decade:')) {
+      const [from, to] = id.slice('decade:'.length).split('-').map(Number)
+      work = decadeQueue(from, to, ROUNDS_PER_GAME, market)
+    } else if (id.startsWith('artist:')) {
+      const rest = id.slice('artist:'.length)
+      const split = rest.indexOf(':')
+      work = artistQueue(rest.slice(0, split), rest.slice(split + 1), ROUNDS_PER_GAME, market)
+    } else {
+      const genre = GENRE_BY_ID.get(id)
+      if (genre) work = buildQueue(genre, ROUNDS_PER_GAME, market)
+    }
+    if (!work) return
 
     work
       .then((tracks) => {
@@ -265,77 +274,16 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
         <section className="panel stack">
           {mode === 'one-phone' || view.genreOptions.length === 0 ? (
             <>
-              <p className="eyebrow">
-                {mode === 'one-phone' ? 'Pick a genre' : 'Choose four to put to the room'}
-              </p>
+              <CategoryPicker
+                market={spotify.user?.country ?? 'US'}
+                pickedId={view.chosenGenre?.id ?? null}
+                onPick={(option) => choose(option)}
+                onStart={() => send({ t: 'start' })}
+                nominating={mode !== 'one-phone'}
+                nominees={nominees}
+                onToggleNominee={toggleNominee}
+              />
 
-              <form
-                className="row"
-                style={{ gap: '0.5rem' }}
-                onSubmit={async (e) => {
-                  e.preventDefault()
-                  if (!query.trim()) return
-                  setSearching(true)
-                  const found = await searchPlaylists(query, spotify.user?.country ?? 'US').catch(() => [])
-                  setHits(found)
-                  setSearching(false)
-                }}
-              >
-                <input
-                  className="field grow"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Or search Spotify — “90s Bollywood”, “yacht rock”…"
-                />
-                <button type="submit" className="btn btn--ghost" disabled={searching || !query.trim()}>
-                  {searching ? 'Looking…' : 'Search'}
-                </button>
-                {hits && (
-                  <button type="button" className="btn btn--ghost" onClick={() => { setHits(null); setQuery('') }}>
-                    Clear
-                  </button>
-                )}
-              </form>
-
-              {hits && (
-                hits.length === 0 ? (
-                  <p className="muted tiny">Nothing came back for that. Try different words.</p>
-                ) : (
-                  <div className="choices">
-                    {hits.map((h) => (
-                      <GenreCard
-                        key={h.id}
-                        emoji="🎧"
-                        label={h.name}
-                        note={`${h.owner}${h.tracks ? ` · ${h.tracks} songs` : ''}`}
-                        picked={picked === `playlist:${h.id}`}
-                        onPick={() => choose({ id: `playlist:${h.id}`, label: h.name, emoji: '🎧' })}
-                        onGo={() => send({ t: 'start' })}
-                      />
-                    ))}
-                  </div>
-                )
-              )}
-
-              {!hits && (
-                <div className="choices">
-                  {GENRES.map((g) => (
-                    <GenreCard
-                      key={g.id}
-                      emoji={g.emoji}
-                      label={g.label}
-                      picked={mode === 'one-phone' ? picked === g.id : nominees.includes(g.id)}
-                      // Nominating four is a multi-select, so no go-arrow there.
-                      onPick={() =>
-                        mode === 'one-phone'
-                          ? choose({ id: g.id, label: g.label, emoji: g.emoji })
-                          : toggleNominee(g.id)
-                      }
-                      onGo={mode === 'one-phone' ? () => send({ t: 'start' }) : undefined}
-                    />
-                  ))}
-                </div>
-              )}
               {mode !== 'one-phone' && (
                 <button
                   type="button"

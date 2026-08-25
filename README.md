@@ -63,10 +63,24 @@ The host nominates four genres, the room votes, and the tally is shown — but t
 host has the veto and can overrule it, which is the point of the format. In One
 Phone mode there's no vote; the host just picks.
 
-Beyond the curated list, the host can **search Spotify** for a playlist to play
-from — "90s Bollywood", "yacht rock", anything nameable — which is how the game
-reaches genres nobody thought to curate. Spotify's own genre-seed and
-recommendation endpoints are deprecated for new apps, so playlists are the route.
+Picking is a browse rather than a fixed list. Four axes — **genre, artist,
+decade, language** — each narrow to a subject, and the subject then offers a
+shuffle alongside real Spotify playlists:
+
+| Axis | Shuffle comes from | Playlists |
+| ---- | ------------------ | --------- |
+| Genre | the curated seed acts' best-known songs | yes |
+| Artist | that act's top tracks, topped up by popularity | yes |
+| Decade | Spotify's `year:` search filter | yes |
+| Language | — | yes |
+
+Languages are a curated list, not a fetch: Spotify has no language taxonomy or
+endpoint, artist genre tags carry language-ish values inconsistently, and the
+genre-seed endpoint is deprecated for new apps. Decades get a real shuffle
+because `year:1980-1989` is a supported search filter.
+
+A search box sits at every level as the way out when the taxonomy hasn't got
+what somebody wants.
 
 Choosing grows a **Start** row inside the chosen card, so the thing you tapped is
 the thing that carries you forward.

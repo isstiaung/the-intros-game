@@ -274,6 +274,9 @@ const toTrack = (t: SpotifyTrack): Track => ({
   year: t.album?.release_date ? t.album.release_date.slice(0, 4) : null,
 })
 
+const norm = (value: string) =>
+  value.toLowerCase().normalize('NFKD').replace(/[^a-z0-9 ]/g, '').replace(/\s+/g, ' ').trim()
+
 /** Reissue noise that clutters the reveal card. */
 const VERSION_SUFFIX =
   /\s*[([-]\s*(\d{4}\s*)?(digital\s+)?(remaster(ed)?|mono|stereo|album version|single version|deluxe|expanded|anniversary|edition|bonus track)[^)\]]*[)\]]?\s*$/i
@@ -372,6 +375,84 @@ export async function buildQueue(genre: Genre, count: number, market: string): P
   }
 
   return shuffle(chosen).slice(0, count)
+}
+
+/* ---------------- browsing ---------------- */
+
+export interface ArtistHit {
+  id: string
+  name: string
+  image: string | null
+  followers: number
+}
+
+export async function searchArtists(query: string, market: string): Promise<ArtistHit[]> {
+  const found = await call<{
+    artists: { items: { id: string; name: string; images?: { url: string }[]; followers?: { total?: number } }[] }
+  }>(`/search?${new URLSearchParams({ q: query, type: 'artist', limit: '12', market })}`)
+
+  return (found?.artists?.items ?? [])
+    .filter((a) => a?.id && a?.name)
+    .map((a) => ({
+      id: a.id,
+      name: a.name,
+      image: a.images?.[a.images.length - 1]?.url ?? null,
+      followers: a.followers?.total ?? 0,
+    }))
+}
+
+/**
+ * A round from a single act. Top tracks alone only give ten, so the rest come
+ * from their catalogue ranked by popularity — an artist round should still be
+ * songs people might name, not deep cuts.
+ */
+export async function artistQueue(artistId: string, artistName: string, count: number, market: string): Promise<Track[]> {
+  const [top, wider] = await Promise.all([
+    call<{ tracks: SpotifyTrack[] }>(`/artists/${artistId}/top-tracks?market=${market}`),
+    call<{ tracks: { items: SpotifyTrack[] } }>(
+      `/search?${new URLSearchParams({ q: `artist:"${artistName}"`, type: 'track', limit: '50', market })}`,
+    ),
+  ])
+
+  const seen = new Set<string>()
+  const out: Track[] = []
+  const push = (t: SpotifyTrack) => {
+    if (!t?.id || seen.has(t.id)) return
+    // The search is loose; keep only tracks actually credited to this act.
+    if (!t.artists?.some((a) => norm(a.name) === norm(artistName))) return
+    seen.add(t.id)
+    out.push(clean(toTrack(t)))
+  }
+
+  for (const t of top?.tracks ?? []) push(t)
+  for (const t of [...(wider?.tracks?.items ?? [])].sort((a, b) => (b.popularity ?? 0) - (a.popularity ?? 0))) push(t)
+
+  return out.slice(0, count)
+}
+
+/** A round from a decade, using Spotify's year filter. */
+export async function decadeQueue(from: number, to: number, count: number, market: string): Promise<Track[]> {
+  const found = await call<{ tracks: { items: SpotifyTrack[] } }>(
+    `/search?${new URLSearchParams({ q: `year:${from}-${to}`, type: 'track', limit: '50', market })}`,
+  )
+
+  const ranked = [...(found?.tracks?.items ?? [])]
+    .filter((t) => t?.id && t?.uri && t?.name && t.artists?.length)
+    .sort((a, b) => (b.popularity ?? 0) - (a.popularity ?? 0))
+    .map(toTrack)
+    .map(clean)
+
+  const perArtist = 2
+  const used = new Map<string, number>()
+  const out: Track[] = []
+  for (const t of ranked) {
+    if (out.length >= count) break
+    const n = used.get(t.artist) ?? 0
+    if (n >= perArtist) continue
+    used.set(t.artist, n + 1)
+    out.push(t)
+  }
+  return shuffle(out)
 }
 
 /* ---------------- playlists ---------------- */
