@@ -4,8 +4,8 @@ import type {
 } from '../src/game/types'
 import { GENRE_BY_ID, toOption } from '../src/game/genres'
 import {
-  LADDER, MAX_PLAYERS, POINTS_WRONG, ROUNDS_PER_GAME, cleanName, clipMsAtStage, isLastRung,
-  pointsAtStage, type Mode,
+  LADDER, MAX_PLAYERS, POINTS_WRONG, ROUNDS_PER_GAME, cleanName, clampRounds, clipMsAtStage,
+  isLastRung, pointsAtStage, type Mode,
 } from '../src/game/rules'
 
 /** Rooms are ephemeral: an idle one evicts itself rather than lingering. */
@@ -21,6 +21,7 @@ interface RoomState {
   votes: Record<string, string>
   voteClosed: boolean
   chosenGenre: GenreOption | null
+  roundCount: number
   queue: Track[]
   round: RoundState | null
   error: string | null
@@ -42,6 +43,7 @@ function freshState(code: string): RoomState {
     votes: {},
     voteClosed: false,
     chosenGenre: null,
+    roundCount: ROUNDS_PER_GAME,
     queue: [],
     round: null,
     error: null,
@@ -291,6 +293,11 @@ export class RoomDO extends DurableObject {
       }
 
       /* ---- play ---- */
+      case 'setRoundCount': {
+        if (!isHost || s.phase === 'round' || s.phase === 'reveal') return
+        s.roundCount = clampRounds(msg.count)
+        break
+      }
       case 'start': {
         if (!isHost || !s.chosenGenre) return
         // The host's browser is now off building the queue; show everyone that.
@@ -306,7 +313,7 @@ export class RoomDO extends DurableObject {
           s.phase = 'genre'
           break
         }
-        s.queue = tracks.slice(0, ROUNDS_PER_GAME)
+        s.queue = tracks.slice(0, s.roundCount)
         s.round = this.newRound(0)
         s.phase = 'round'
         break
@@ -425,7 +432,7 @@ export class RoomDO extends DurableObject {
       case 'next': {
         if (!isHost || !s.round) return
         const next = s.round.index + 1
-        if (next >= Math.min(s.queue.length, ROUNDS_PER_GAME)) {
+        if (next >= Math.min(s.queue.length, s.roundCount)) {
           s.phase = 'finished'
           s.round = null
         } else {
@@ -547,7 +554,9 @@ export class RoomDO extends DurableObject {
       voteClosed: s.voteClosed,
       chosenGenre: chosen,
       round,
-      totalRounds: Math.min(s.queue.length || ROUNDS_PER_GAME, ROUNDS_PER_GAME),
+      // What the queue actually yielded, which can fall short of what was asked.
+      totalRounds: Math.min(s.queue.length || s.roundCount, s.roundCount),
+      roundCount: s.roundCount,
       // The host needs the answer in hand to judge; players must not see it.
       track: isHost ? track : revealed,
       revealed,

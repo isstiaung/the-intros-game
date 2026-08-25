@@ -2,6 +2,7 @@
 
 import { useCallback, useState } from 'react'
 import { AXES, DECADES, LANGUAGES, type AxisId } from '@/game/categories'
+import { ROUND_COUNTS } from '@/game/rules'
 import { GENRES } from '@/game/genres'
 import { searchArtists, searchPlaylists, type ArtistHit, type PlaylistHit } from '@/lib/spotify'
 import { GenreCard } from '@/components/GenreCard'
@@ -17,12 +18,44 @@ interface Props {
   nominating?: boolean
   nominees?: string[]
   onToggleNominee?: (id: string) => void
+  roundCount: number
+  onRoundCount: (count: number) => void
 }
 
 type Level =
   | { at: 'axes' }
   | { at: 'list'; axis: AxisId }
-  | { at: 'sources'; axis: AxisId; option: GenreOption; shuffle: GenreOption | null }
+  | {
+      at: 'sources'
+      axis: AxisId
+      option: GenreOption
+      shuffle: GenreOption | null
+      /** The playlist search behind this subject, which refining rewrites. */
+      query: string
+      /** Genre or language layered on top, e.g. 1980s + Punjabi. */
+      refined: GenreOption | null
+    }
+
+/** How many songs to line up. Capped at what the thinnest source can supply. */
+function CountPicker({ value, onChange }: { value: number; onChange: (n: number) => void }) {
+  return (
+    <div className="row" style={{ gap: '0.4rem' }}>
+      <span className="eyebrow">How many songs</span>
+      {ROUND_COUNTS.map((n) => (
+        <button
+          key={n}
+          type="button"
+          className="rung"
+          data-on={value === n}
+          style={{ cursor: 'pointer' }}
+          onClick={() => onChange(n)}
+        >
+          {n}
+        </button>
+      ))}
+    </div>
+  )
+}
 
 /**
  * Browsing Spotify rather than picking off a fixed list.
@@ -34,17 +67,22 @@ type Level =
  */
 export function CategoryPicker({
   market, pickedId, onPick, onStart, nominating, nominees = [], onToggleNominee,
+  roundCount, onRoundCount,
 }: Props) {
   const [level, setLevel] = useState<Level>({ at: 'axes' })
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState(false)
   const [artists, setArtists] = useState<ArtistHit[] | null>(null)
   const [playlists, setPlaylists] = useState<PlaylistHit[] | null>(null)
+  const [more, setMore] = useState(false)
+  const [refining, setRefining] = useState<'genre' | 'language' | null>(null)
 
   const loadPlaylists = useCallback(
-    async (q: string) => {
+    async (q: string, offset = 0) => {
       setBusy(true)
-      setPlaylists(await searchPlaylists(q, market).catch(() => []))
+      const page = await searchPlaylists(q, market, offset).catch(() => ({ items: [], total: 0 }))
+      setPlaylists((prev) => (offset === 0 ? page.items : [...(prev ?? []), ...page.items]))
+      setMore(offset + 12 < page.total)
       setBusy(false)
     },
     [market],
@@ -52,9 +90,21 @@ export function CategoryPicker({
 
   const openSubject = useCallback(
     (axis: AxisId, option: GenreOption, shuffle: GenreOption | null, playlistQuery: string) => {
-      setLevel({ at: 'sources', axis, option, shuffle })
+      setLevel({ at: 'sources', axis, option, shuffle, query: playlistQuery, refined: null })
       setPlaylists(null)
+      setRefining(null)
       void loadPlaylists(playlistQuery)
+    },
+    [loadPlaylists],
+  )
+
+  /** Layers a genre or language onto the subject, e.g. 1980s + Punjabi. */
+  const refine = useCallback(
+    (extra: GenreOption, term: string) => {
+      setLevel((l) => (l.at === 'sources' ? { ...l, refined: extra, query: term } : l))
+      setPlaylists(null)
+      setRefining(null)
+      void loadPlaylists(term)
     },
     [loadPlaylists],
   )
@@ -257,7 +307,9 @@ export function CategoryPicker({
 
       {level.at === 'sources' && (
         <>
-          {level.shuffle && (
+          <CountPicker value={roundCount} onChange={onRoundCount} />
+
+          {level.shuffle && !level.refined && (
             <>
               <p className="eyebrow">Straight from Spotify</p>
               <div className="choices">
@@ -269,7 +321,58 @@ export function CategoryPicker({
             </>
           )}
 
-          <p className="eyebrow">{busy ? 'Finding playlists…' : 'Or a playlist'}</p>
+          {/* Decades are the axis people want to cross with something else —
+              1980s Punjabi, 1990s hip hop — so offer that here. */}
+          {level.axis === 'decade' && (
+            <>
+              <div className="row" style={{ gap: '0.4rem' }}>
+                <span className="eyebrow">Narrow it down</span>
+                {(['genre', 'language'] as const).map((kind) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    className="rung rung--jump"
+                    onClick={() => setRefining((r) => (r === kind ? null : kind))}
+                  >
+                    + {kind === 'genre' ? 'Genre' : 'Language'}
+                  </button>
+                ))}
+                {level.refined && (
+                  <button
+                    type="button"
+                    className="rung rung--jump"
+                    onClick={() => refine({ id: '', label: '', emoji: '' }, `${level.option.label} hits`)}
+                  >
+                    clear “{level.refined.label}”
+                  </button>
+                )}
+              </div>
+
+              {refining && (
+                <div className="choices">
+                  {(refining === 'genre' ? GENRES : LANGUAGES).map((item) => (
+                    <GenreCard
+                      key={item.id}
+                      emoji={'emoji' in item ? item.emoji : '🗣️'}
+                      label={item.label}
+                      onPick={() =>
+                        refine(
+                          { id: item.id, label: item.label, emoji: item.emoji },
+                          `${level.option.label} ${item.label}`,
+                        )
+                      }
+                    />
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+
+          <p className="eyebrow">
+            {busy && !playlists ? 'Finding playlists…' : level.refined?.label
+              ? `${level.option.label} · ${level.refined.label}`
+              : 'Or a playlist'}
+          </p>
           <div className="choices">
             {(playlists ?? []).map((h) =>
               card(
@@ -278,6 +381,16 @@ export function CategoryPicker({
               ),
             )}
           </div>
+          {more && (
+            <button
+              type="button"
+              className="btn btn--ghost"
+              disabled={busy}
+              onClick={() => void loadPlaylists(level.query, playlists?.length ?? 0)}
+            >
+              {busy ? 'Loading…' : 'Show more playlists'}
+            </button>
+          )}
           {playlists?.length === 0 && !busy && <p className="muted tiny">No playlists for that. The shuffle still works.</p>}
           {searchBar}
         </>

@@ -85,9 +85,10 @@ export function useRoom({ code, name, asHost, onBuzz, enabled = true }: Options)
         setStatus('live')
         const identity = readIdentity()
         send({ t: 'hello', playerId: identity.playerId, name: nameRef.current || identity.name, asHost })
-        // Sample fast until the clock offset settles, then drop to a slow
-        // keepalive. Every ping is a billable request and wakes the room from
-        // hibernation, so a steady 10s drum was pure waste once synced.
+        // Burst on connect so the clock offset converges within a second — a
+        // three-second clue cannot wait 7s for a good estimate — then drop to a
+        // slow keepalive. Every ping is a billable request that wakes the room
+        // from hibernation, so a steady drum would be pure waste once synced.
         send({ t: 'ping', sent: Date.now() })
         let sent = 1
         const schedule = () => {
@@ -96,7 +97,7 @@ export function useRoom({ code, name, asHost, onBuzz, enabled = true }: Options)
             send({ t: 'ping', sent: Date.now() })
             sent += 1
             schedule()
-          }, converged ? 30_000 : 1_500)
+          }, converged ? 30_000 : 200)
         }
         schedule()
       }

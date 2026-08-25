@@ -88,6 +88,8 @@ export interface RoomView {
 
   round: RoundState | null
   totalRounds: number
+  /** How many songs the host lined up for this game. */
+  roundCount: number
   /** Populated for the host always; for players only once revealed. */
   track: Track | null
   /** Set on reveal so players can see what they missed. */
@@ -110,6 +112,7 @@ export type ClientMessage =
   | { t: 'closeVote' }
   // Carries the whole option, so a Spotify playlist can stand in for a genre.
   | { t: 'chooseGenre'; option: GenreOption }
+  | { t: 'setRoundCount'; count: number }
   | { t: 'start' }
   // The host builds the queue with their own Spotify token and hands it over,
   // so no access token ever reaches the server.

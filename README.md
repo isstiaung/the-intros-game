@@ -79,8 +79,17 @@ endpoint, artist genre tags carry language-ish values inconsistently, and the
 genre-seed endpoint is deprecated for new apps. Decades get a real shuffle
 because `year:1980-1989` is a supported search filter.
 
+Decades can be crossed with a genre or a language — 1980s Punjabi, 1990s hip hop
+— since that is the axis people actually want to combine. Playlist results page
+twelve at a time with **Show more**.
+
 A search box sits at every level as the way out when the taxonomy hasn't got
 what somebody wants.
+
+The host also sets **how many songs**: 5 to 50, default 20. Fifty is the ceiling
+because that is what the thinnest source can supply — a decade or artist search
+returns fifty at most — and if a source yields fewer than asked, the game simply
+runs shorter rather than pretending.
 
 Choosing grows a **Start** row inside the chosen card, so the thing you tapped is
 the thing that carries you forward.
@@ -100,7 +109,11 @@ Only the host logs in, and they need **Spotify Premium**: the SDK refuses to
 stream to a Free account. That is Spotify's licensing rule, not a setting.
 Players need nothing at all.
 
-The countdown is timed against **real audio, not the play request**. Asking
+The countdown is timed against **real audio, not the play request**, and never
+runs backwards: our estimate of the server's clock can drift a few hundred
+milliseconds, so the clock also floors itself at the time since the state
+arrived. Without that floor a drift the wrong way froze the countdown at full
+until real time caught up — most of a three-second clue. Asking
 Spotify to play and hearing sound are different moments — a round trip plus
 buffering — and at a three-second clue that gap is a sizeable slice of the clue
 spent in silence. The host waits for Spotify to report playback, then the server

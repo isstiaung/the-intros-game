@@ -14,7 +14,19 @@ export const LADDER = [
 /** Docked for a wrong guess, at any rung of the ladder. */
 export const POINTS_WRONG = -5
 
+/** Default songs per game, and the sizes a host can pick between. */
 export const ROUNDS_PER_GAME = 20
+export const ROUND_COUNTS = [5, 10, 15, 20, 30, 50] as const
+
+/**
+ * The ceiling is what the thinnest source can actually supply: a decade or an
+ * artist search returns 50 at most, so promising more would quietly short-change
+ * the game.
+ */
+export const MAX_ROUNDS = 50
+
+export const clampRounds = (n: number) =>
+  Math.max(5, Math.min(Math.floor(Number.isFinite(n) ? n : ROUNDS_PER_GAME), MAX_ROUNDS))
 export const MAX_PLAYERS = 12
 export const NAME_MAX = 16
 export const ROOM_CODE_LENGTH = 4

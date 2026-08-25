@@ -471,12 +471,21 @@ export interface PlaylistHit {
  * deprecated for new apps; playlists are how you reach "90s Bollywood" or
  * anything else somebody can name.
  */
-export async function searchPlaylists(query: string, market: string): Promise<PlaylistHit[]> {
-  const found = await call<{
-    playlists: { items: ({ id: string; name: string; owner?: { display_name?: string }; tracks?: { total?: number }; images?: { url: string }[] } | null)[] }
-  }>(`/search?${new URLSearchParams({ q: query, type: 'playlist', limit: '12', market })}`)
+export interface PlaylistPage {
+  items: PlaylistHit[]
+  /** How many Spotify says exist, so we know whether to offer more. */
+  total: number
+}
 
-  return (found?.playlists?.items ?? [])
+export async function searchPlaylists(query: string, market: string, offset = 0): Promise<PlaylistPage> {
+  const found = await call<{
+    playlists: {
+      total?: number
+      items: ({ id: string; name: string; owner?: { display_name?: string }; tracks?: { total?: number }; images?: { url: string }[] } | null)[]
+    }
+  }>(`/search?${new URLSearchParams({ q: query, type: 'playlist', limit: '12', offset: String(offset), market })}`)
+
+  const items = (found?.playlists?.items ?? [])
     .filter((p): p is NonNullable<typeof p> => Boolean(p?.id && p?.name))
     .map((p) => ({
       id: p.id,
@@ -487,6 +496,8 @@ export async function searchPlaylists(query: string, market: string): Promise<Pl
     }))
     // A handful of tracks will not fill a game.
     .filter((p) => p.tracks === 0 || p.tracks >= 10)
+
+  return { items, total: found?.playlists?.total ?? items.length }
 }
 
 /** Pulls a round out of a playlist, capping any one act so it stays varied. */

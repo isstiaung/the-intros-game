@@ -14,7 +14,6 @@ import { useSpotify, useSpotifyPlayback } from '@/lib/useSpotify'
 import { artistQueue, buildQueue, decadeQueue, tracksFromPlaylist } from '@/lib/spotify'
 import { CategoryPicker } from '@/components/CategoryPicker'
 import { SpotifyGate } from '@/components/SpotifyGate'
-import { ROUNDS_PER_GAME } from '@/game/rules'
 import { readIdentity, useRoom } from '@/lib/useRoom'
 
 export default function HostPage({ params }: { params: Promise<{ code: string }> }) {
@@ -84,17 +83,17 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
     // a curated genre's seed artists.
     let work: Promise<Track[]> | null = null
     if (id.startsWith('playlist:')) {
-      work = tracksFromPlaylist(id.slice('playlist:'.length), ROUNDS_PER_GAME, market)
+      work = tracksFromPlaylist(id.slice('playlist:'.length), view.roundCount, market)
     } else if (id.startsWith('decade:')) {
       const [from, to] = id.slice('decade:'.length).split('-').map(Number)
-      work = decadeQueue(from, to, ROUNDS_PER_GAME, market)
+      work = decadeQueue(from, to, view.roundCount, market)
     } else if (id.startsWith('artist:')) {
       const rest = id.slice('artist:'.length)
       const split = rest.indexOf(':')
-      work = artistQueue(rest.slice(0, split), rest.slice(split + 1), ROUNDS_PER_GAME, market)
+      work = artistQueue(rest.slice(0, split), rest.slice(split + 1), view.roundCount, market)
     } else {
       const genre = GENRE_BY_ID.get(id)
-      if (genre) work = buildQueue(genre, ROUNDS_PER_GAME, market)
+      if (genre) work = buildQueue(genre, view.roundCount, market)
     }
     if (!work) return
 
@@ -282,6 +281,8 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
                 nominating={mode !== 'one-phone'}
                 nominees={nominees}
                 onToggleNominee={toggleNominee}
+                roundCount={view.roundCount}
+                onRoundCount={(count) => send({ t: 'setRoundCount', count })}
               />
 
               {mode !== 'one-phone' && (
