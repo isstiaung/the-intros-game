@@ -225,7 +225,11 @@ squarely within its own terms.
   Workers rate-limit bindings, checked in `worker/index.ts` ahead of Next:
   thirty rooms and sixty lookups a minute. A party never comes near either;
   scanning the 810k codes for live rooms takes days per address, and the most
-  a bot can squat is thirty codes a minute for the six hours until they expire
+  a bot can squat is thirty codes a minute for the six hours until they expire.
+  The binding is accepted on the Workers Free plan and is deliberately
+  permissive — Cloudflare counts per machine and syncs lazily, so a slow
+  sequential probe may never trip it while a burst does (measured on the live
+  site: 400 parallel lookups, 248 refused within two seconds)
 - **Taps are idempotent where a double-tap would cost the room something**:
   one winner per song, one dock per wrong guess, and Next and Give-them-more
   carry the round they are leaving so a second tap cannot skip a song unheard
