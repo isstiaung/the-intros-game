@@ -53,6 +53,7 @@ export default function PlayPage({ params }: { params: Promise<{ code: string }>
     return (
       <main className="shell stack" style={{ minHeight: '100dvh', justifyContent: 'center', maxWidth: '440px' }}>
         <header className="stack center">
+          <h1 className="sr-only">Join room {roomCode}</h1>
           <p className="eyebrow">Joining room</p>
           <p className="code-shout">{roomCode}</p>
         </header>
@@ -98,6 +99,7 @@ export default function PlayPage({ params }: { params: Promise<{ code: string }>
   return (
     <main className="shell stack" style={{ maxWidth: '520px', minHeight: '100dvh' }}>
       <div className="flash" data-on={flash} />
+      <h1 className="sr-only">Room {view.code}</h1>
 
       <header className="spread">
         <div className="row" style={{ gap: '0.5rem' }}>

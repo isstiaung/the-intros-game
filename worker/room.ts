@@ -415,7 +415,9 @@ export class RoomDO extends DurableObject {
         break
       }
       case 'clipEnded': {
-        if (!s.round) return
+        // Only the host's player knows when the clip ran out. A guest sending
+        // this would end the clip early and shut everyone's buzzers.
+        if (!isHost || !s.round) return
         const clip = s.round.clip
         clip.elapsedMs = clip.limitMs
         clip.since = Date.now()

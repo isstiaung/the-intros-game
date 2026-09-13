@@ -52,8 +52,8 @@ export const viewport: Viewport = {
   themeColor: '#140b29',
   width: 'device-width',
   initialScale: 1,
-  // The buzzer is a big tap target; stop double-tap zoom fighting it.
-  maximumScale: 1,
+  // No maximumScale: blocking pinch-zoom fails people who need it. The buzzer's
+  // touch-action: manipulation is what stops double-tap zoom fighting it.
 }
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

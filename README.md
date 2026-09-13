@@ -248,7 +248,7 @@ JSON-LD. The manifest makes "Add to Home Screen" open the buzzer full-bleed.
 ## Tests
 
 ```bash
-npm test                          # unit: scoring, hint order, the clock, which tracks can play
+npm test                          # unit: scoring, names, hint order, the clock, playable tracks, pasted client IDs
 npx playwright install chromium   # once
 npm run test:e2e                  # the real Worker, driven over sockets and in Chromium
 ```

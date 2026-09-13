@@ -222,9 +222,9 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
       <header className="spread">
         <div className="stack" style={{ gap: '0.2rem' }}>
           <p className="eyebrow">Room</p>
-          <p className="display" style={{ fontSize: 'clamp(1.6rem,5vw,2.6rem)', color: 'var(--sun)', letterSpacing: '0.12em' }}>
-            {view.code}
-          </p>
+          <h1 className="display" style={{ fontSize: 'clamp(1.6rem,5vw,2.6rem)', color: 'var(--sun)', letterSpacing: '0.12em' }}>
+            <span className="sr-only">Hosting room </span>{view.code}
+          </h1>
         </div>
         <div className="row" style={{ gap: '0.5rem' }}>
           <span className={`pill ${status === 'live' ? 'pill--go' : 'pill--hot'}`}>

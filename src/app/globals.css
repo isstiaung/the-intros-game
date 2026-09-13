@@ -143,7 +143,7 @@ button { font: inherit; color: inherit; }
 .btn:disabled { opacity: 0.4; cursor: not-allowed; box-shadow: none; transform: translateY(4px); }
 
 .btn--go { background: var(--volt); }
-.btn--hot { background: var(--shock); color: var(--bone); }
+.btn--hot { background: var(--shock); color: var(--ink); }
 .btn--gold { background: var(--sun); }
 .btn--ghost { background: transparent; color: var(--bone); box-shadow: none; border-color: var(--ink-3); }
 .btn--ghost:hover:not(:disabled) { border-color: var(--bone); }
@@ -170,6 +170,7 @@ button { font: inherit; color: inherit; }
 }
 .field::placeholder { color: var(--dim); }
 .field:focus { border-color: var(--volt); outline: none; }
+.field:focus-visible { outline: 3px solid var(--sun); outline-offset: 2px; }
 
 .field--code {
   font-family: var(--font-display), Impact, sans-serif;
@@ -219,7 +220,7 @@ button { font: inherit; color: inherit; }
   padding: 6%;
 }
 .record[data-state='playing'] .record__label { background: var(--volt); }
-.record[data-state='ended'] .record__label { background: var(--shock); color: var(--bone); }
+.record[data-state='ended'] .record__label { background: var(--shock); color: var(--ink); }
 
 .record__count {
   font-family: var(--font-display), Impact, sans-serif;
@@ -267,7 +268,7 @@ button { font: inherit; color: inherit; }
   transition: transform 0.15s ease, background 0.15s ease;
 }
 .tab[data-lead='true'] { background: var(--sun); color: var(--ink); }
-.tab[data-buzzed='true'] { background: var(--shock); color: var(--bone); transform: translateY(-6px); }
+.tab[data-buzzed='true'] { background: var(--shock); color: var(--ink); transform: translateY(-6px); }
 .tab[data-out='true'] { opacity: 0.42; }
 .tab[data-ghost='true'] { border-style: dashed; box-shadow: none; }
 
@@ -347,7 +348,7 @@ button { font: inherit; color: inherit; }
   border: none;
   border-top: 3px solid var(--ink);
   background: var(--shock);
-  color: var(--bone);
+  color: var(--ink);
   font-family: var(--font-display), Impact, sans-serif;
   font-size: 0.85rem;
   text-transform: uppercase;
@@ -408,7 +409,7 @@ button { font: inherit; color: inherit; }
   white-space: nowrap;
   transition: background 0.15s ease, color 0.15s ease;
 }
-.mode[data-on='true'] { background: var(--shock); color: var(--bone); }
+.mode[data-on='true'] { background: var(--shock); color: var(--ink); }
 
 /* ---------- reveal ---------- */
 
@@ -434,7 +435,7 @@ button { font: inherit; color: inherit; }
   letter-spacing: 0.14em;
   text-transform: uppercase;
 }
-.pill--hot { background: var(--shock); color: var(--bone); }
+.pill--hot { background: var(--shock); color: var(--ink); }
 .pill--go { background: var(--volt); color: var(--ink); }
 .pill--gold { background: var(--sun); color: var(--ink); }
 
@@ -456,6 +457,7 @@ button { font: inherit; color: inherit; }
   font-family: var(--font-mono), monospace;
   font-size: 0.68rem;
   color: var(--dim);
+  background: transparent;
 }
 .rung[data-on='true'] { border-color: var(--sun); background: var(--sun); color: var(--ink); }
 .rung[data-done='true'] { opacity: 0.4; }
@@ -517,3 +519,25 @@ button { font: inherit; color: inherit; }
 .hint__blank { color: var(--dim); }
 .hint__char { color: var(--sun); }
 .hint__gap { margin-right: 0.35em; }
+
+/* ---------- hostile content ---------- */
+
+/* Names, song titles and playlist labels come from people and from Spotify, and
+   any of them can be one unbroken string. Let those break rather than push the
+   page sideways. */
+h1, h2, h3, p, .btn, .pill, .notice, .choice__label, .choice__tally, .reveal__title, .reveal__artist {
+  overflow-wrap: anywhere;
+}
+
+/* A name can be as wide as a phone screen. The tab never outgrows the board, and
+   the name wraps inside it — the host has to tell players apart at a glance, so
+   names stay whole rather than trailing off. The score and buttons keep their size. */
+.tab { max-width: 100%; min-width: 0; }
+.tab > :not(.tab__name) { flex: none; }
+.tab__name { min-width: 0; overflow-wrap: anywhere; }
+
+/* Genre cards clip their rounded corners, which clipped the keyboard focus ring
+   with them. Draw it just inside the card, in a colour that shows on any fill. */
+.choice :focus-visible { outline-offset: -4px; }
+.choice[data-picked='true'] :focus-visible,
+.choice[data-won='true'] :focus-visible { outline-color: var(--ink); }

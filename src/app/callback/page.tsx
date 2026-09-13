@@ -29,6 +29,7 @@ function Callback() {
 
   return (
     <main className="shell center stack" style={{ minHeight: '100dvh', justifyContent: 'center' }}>
+      <h1 className="sr-only">Linking Spotify</h1>
       {error ? (
         <>
           <p className="eyebrow">Spotify</p>

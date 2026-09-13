@@ -88,6 +88,28 @@ export function normaliseCode(raw: string): string {
   return raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, ROOM_CODE_LENGTH)
 }
 
+/**
+ * Splits text into what people see as characters. Capping by UTF-16 code units
+ * cut emoji in half — a name of guitars ended in a replacement box on every
+ * scoreboard — and could strand combining accents away from their letter.
+ */
+function graphemes(text: string): string[] {
+  if (typeof Intl !== 'undefined' && 'Segmenter' in Intl) {
+    return Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text), (s) => s.segment)
+  }
+  return Array.from(text)
+}
+
+/** Room for a full name of emoji families, but not for a name stacked with accents. */
+const NAME_UNITS_MAX = NAME_MAX * 4
+
 export function cleanName(raw: string): string {
-  return raw.replace(/\s+/g, ' ').trim().slice(0, NAME_MAX)
+  let name = ''
+  let count = 0
+  for (const g of graphemes(raw.replace(/\s+/g, ' ').trim())) {
+    if (count === NAME_MAX || name.length + g.length > NAME_UNITS_MAX) break
+    name += g
+    count++
+  }
+  return name.trim()
 }
