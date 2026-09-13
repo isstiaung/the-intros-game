@@ -397,7 +397,12 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
                 />
                 <button className="btn btn--go" type="submit" disabled={players.length >= MAX_PLAYERS}>Add</button>
               </form>
-              <Scoreboard players={players} round={null} hostId={view.hostId} />
+              <Scoreboard
+                players={players}
+                round={null}
+                hostId={view.hostId}
+                onRemove={(id) => send({ t: 'removePlayer', playerId: id })}
+              />
             </section>
           )}
 

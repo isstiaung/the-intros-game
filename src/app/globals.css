@@ -311,7 +311,7 @@ button { font: inherit; color: inherit; touch-action: manipulation; }
 
 /* ---------- choice cards ---------- */
 
-.choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 0.8rem; align-items: start; }
+.choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 0.8rem; align-items: stretch; }
 
 /* Fingers, not pointers: the scoring and ladder controls need room to hit. */
 @media (pointer: coarse) {
@@ -373,8 +373,36 @@ button { font: inherit; color: inherit; touch-action: manipulation; }
 .choice[data-picked='true'] { background: var(--volt); color: var(--ink); }
 .choice[data-won='true'] { background: var(--sun); color: var(--ink); }
 .choice__emoji { font-size: 1.7rem; line-height: 1; }
-.choice__label { font-family: var(--font-display), Impact, sans-serif; font-size: 1.05rem; text-transform: uppercase; }
-.choice__tally { font-family: var(--font-mono), monospace; font-size: 0.72rem; color: inherit; opacity: 0.8; }
+/* One line each, so every card in a grid is the same height. A title that does
+   not fit glides sideways by transform inside this clipped box: no scroll
+   region, nothing for a vertical drag to catch on. */
+.choice__title { display: block; width: 100%; overflow: hidden; white-space: nowrap; }
+.choice__label {
+  display: inline-block;
+  font-family: var(--font-display), Impact, sans-serif;
+  font-size: 1.05rem;
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+.choice__title[data-glide='true'] .choice__label {
+  animation: glide var(--glide-time, 6s) ease-in-out infinite alternate;
+}
+@keyframes glide {
+  0%, 18% { transform: translateX(0); }
+  82%, 100% { transform: translateX(var(--glide, 0)); }
+}
+.choice__tally {
+  display: block;
+  max-width: 100%;
+  font-family: var(--font-mono), monospace;
+  font-size: 0.72rem;
+  color: inherit;
+  opacity: 0.8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 /* ---------- browse axes ---------- */
 
@@ -496,6 +524,9 @@ button { font: inherit; color: inherit; touch-action: manipulation; }
   /* The spin carries meaning, so replace it with a static state rather than
      leaving a dead disc: the arc and label colour still say playing/paused. */
   .record__disc { animation: none; }
+  /* A gliding title would freeze at its far end; trail off instead. */
+  .choice__title { text-overflow: ellipsis; }
+  .choice__title[data-glide='true'] .choice__label { animation: none; display: inline; }
 }
 
 .sr-only {

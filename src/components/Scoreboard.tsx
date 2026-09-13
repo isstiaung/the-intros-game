@@ -9,9 +9,11 @@ interface Props {
   /** In One Phone mode the host taps a name to award or dock. */
   onAward?: (playerId: string) => void
   onDock?: (playerId: string) => void
+  /** In the lobby the host can drop a name they typed by mistake, or a stray. */
+  onRemove?: (playerId: string) => void
 }
 
-export function Scoreboard({ players, round, hostId, onAward, onDock }: Props) {
+export function Scoreboard({ players, round, hostId, onAward, onDock, onRemove }: Props) {
   if (!players.length) {
     return <p className="muted">Nobody on the board yet.</p>
   }
@@ -58,6 +60,18 @@ export function Scoreboard({ players, round, hostId, onAward, onDock }: Props) {
                 −5
               </button>
             </span>
+          )}
+
+          {onRemove && player.id !== hostId && (
+            <button
+              type="button"
+              className="btn btn--ghost"
+              style={{ padding: '0.25rem 0.6rem', fontSize: '0.72rem' }}
+              aria-label={`Remove ${player.name}`}
+              onClick={() => onRemove(player.id)}
+            >
+              ×
+            </button>
           )}
         </div>
       ))}
