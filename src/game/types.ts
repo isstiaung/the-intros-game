@@ -101,7 +101,9 @@ export interface RoomView {
 /* ---- wire protocol ---- */
 
 export type ClientMessage =
-  | { t: 'hello'; playerId: string | null; name: string; asHost: boolean }
+  // Resuming a seat needs its secret as well as its id: ids are public, since
+  // every view lists every player, so an id alone must never grant a seat.
+  | { t: 'hello'; playerId: string | null; secret: string | null; name: string; asHost: boolean }
   | { t: 'ping'; sent: number }
   | { t: 'setMode'; mode: Mode }
   | { t: 'addRoster'; name: string }
@@ -124,6 +126,9 @@ export type ClientMessage =
   // Sound actually started on the host's device; restart the shared countdown
   // from here so it matches what the room can hear.
   | { t: 'clipStarted' }
+  // Playback trouble seen in the host's browser, where the server cannot look.
+  // Recorded only so it lands in the Worker's logs.
+  | { t: 'diag'; event: string; detail: Record<string, string | number | boolean | null> }
   | { t: 'extend' }
   // Play the same clue again from the top, without moving up the ladder.
   | { t: 'replay' }
@@ -144,5 +149,6 @@ export type ServerMessage =
   | { t: 'state'; view: RoomView }
   | { t: 'pong'; sent: number; now: number }
   | { t: 'buzz'; playerId: string; name: string }
-  | { t: 'identity'; playerId: string; isHost: boolean }
+  // Sent only to the socket it belongs to. The secret appears in no view.
+  | { t: 'identity'; playerId: string; secret: string; isHost: boolean }
   | { t: 'error'; message: string }

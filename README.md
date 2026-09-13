@@ -33,10 +33,14 @@ because ending a party game by mis-tap would be miserable.
 Guessing happens out loud, not in the app. In the modes with phones, the buzzer
 only settles *who got in first* — the answer is still shouted across the room.
 
-The host can play too: the answer stays covered on their screen until they tap
-**Peek**, and a new song or a longer clue covers it again. Peeking only spoils a
-round they had already lost — if they recognised the song they can judge without
-looking, and if they didn't, they were not going to score it anyway.
+The host can play too. The answer stays covered, and **Hint** gives away only
+as much as they ask for: the title as blanks, then a letter at a time (the start
+of each word first), then the artist, then everything. Checking a shouted guess
+usually needs the shape and a letter or two, not the whole title, so the round
+isn't spent the moment they look. Each new song covers it again.
+
+At the reveal, **Play the song** plays the whole track for the room — nobody
+guessing it is no reason not to hear it. Moving on silences it.
 
 ## Two ways to play
 
@@ -113,7 +117,30 @@ The countdown is timed against **real audio, not the play request**, and never
 runs backwards: our estimate of the server's clock can drift a few hundred
 milliseconds, so the clock also floors itself at the time since the state
 arrived. Without that floor a drift the wrong way froze the countdown at full
-until real time caught up — most of a three-second clue. Asking
+until real time caught up — most of a three-second clue.
+
+### When a clip is silent
+
+Playback runs in the host's browser and never touches the server, so a clip
+could once show as playing while nothing came out, and leave no trace. Every
+way that happens is now caught and named on the host's screen with **Try
+again** and **Skip this song**:
+
+- Spotify refuses the play (device dropped, song restricted, session expired)
+- Spotify accepts it but no sound starts within four seconds
+- the SDK reports a playback error, or the browser blocks autoplay
+- Spotify drops the browser as a device, which also triggers a reconnect
+
+Two causes are prevented outright. Queues skip tracks Spotify marks unplayable
+in the host's country, local files and podcast episodes — all of which used to
+reach the player and play nothing. And the SDK's audio is unlocked inside the
+Play click, because browsers with autoplay rules only allow sound from a real
+tap and the play request itself travels through Spotify's servers.
+
+Each failure is also reported to the room and written to the Worker's log as a
+`"at":"playback"` line — reason, status, track, device state, tab visibility
+and browser family, nothing identifying — so the next one can be investigated
+with `wrangler tail` or Workers Observability instead of guessed at. Asking
 Spotify to play and hearing sound are different moments — a round trip plus
 buffering — and at a three-second clue that gap is a sizeable slice of the clue
 spent in silence. The host waits for Spotify to report playback, then the server
@@ -184,6 +211,16 @@ src/app/play/[code]/  the phone surface
 
 The answer is withheld server-side: players receive no track metadata at all
 until the reveal, so it cannot be read out of the socket traffic.
+
+**Seats can't be forged.** Every view lists every player's id — the scoreboard
+needs them — so an id is treated as public and proves nothing. When a device
+takes a seat the server hands that socket alone a secret, stored per room, and
+resuming the seat (the host's included) requires it. The secret never appears
+in any view. Before this, a guest could read the host's id off their own screen,
+reconnect as the host, end the game and see every answer in advance, or step into
+another guest's seat and score. Claiming a One Phone roster name also moves the
+phone's secret and socket onto that seat; it used to leave the phone pointing at
+a deleted player, so its buzzes scored for nobody.
 
 ## Branding and SEO
 

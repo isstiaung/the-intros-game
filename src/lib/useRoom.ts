@@ -30,6 +30,36 @@ export function writeIdentity(identity: Identity) {
   }
 }
 
+/**
+ * A seat's credential, kept per room. Ids are public — every view lists them —
+ * so resuming a seat needs the secret the server handed this device. Scoping by
+ * room also stops one game's seat overwriting another's.
+ */
+interface Seat {
+  playerId: string
+  secret: string
+}
+
+const seatKey = (code: string) => `intros:seat:${code}`
+
+function readSeat(code: string): Seat | null {
+  try {
+    const raw = window.localStorage.getItem(seatKey(code))
+    const seat = raw ? (JSON.parse(raw) as Partial<Seat>) : null
+    return seat?.playerId && seat.secret ? { playerId: seat.playerId, secret: seat.secret } : null
+  } catch {
+    return null
+  }
+}
+
+function writeSeat(code: string, seat: Seat) {
+  try {
+    window.localStorage.setItem(seatKey(code), JSON.stringify(seat))
+  } catch {
+    /* storage disabled: the seat still works until the tab closes */
+  }
+}
+
 export type Status = 'connecting' | 'live' | 'lost'
 
 interface Options {
@@ -84,7 +114,14 @@ export function useRoom({ code, name, asHost, onBuzz, enabled = true }: Options)
         retryRef.current = 0
         setStatus('live')
         const identity = readIdentity()
-        send({ t: 'hello', playerId: identity.playerId, name: nameRef.current || identity.name, asHost })
+        const seat = readSeat(code)
+        send({
+          t: 'hello',
+          playerId: seat?.playerId ?? null,
+          secret: seat?.secret ?? null,
+          name: nameRef.current || identity.name,
+          asHost,
+        })
         // Burst on connect so the clock offset converges within a second — a
         // three-second clue cannot wait 7s for a good estimate — then drop to a
         // slow keepalive. Every ping is a billable request that wakes the room
@@ -115,6 +152,7 @@ export function useRoom({ code, name, asHost, onBuzz, enabled = true }: Options)
             setView(msg.view)
             break
           case 'identity':
+            writeSeat(code, { playerId: msg.playerId, secret: msg.secret })
             writeIdentity({ playerId: msg.playerId, name: nameRef.current })
             break
           case 'pong': {

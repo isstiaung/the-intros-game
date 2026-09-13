@@ -22,6 +22,8 @@ interface RoomState {
   voteClosed: boolean
   chosenGenre: GenreOption | null
   roundCount: number
+  /** playerId -> seat secret. Server-only; never copied into a view. */
+  secrets: Record<string, string>
   queue: Track[]
   round: RoundState | null
   error: string | null
@@ -44,6 +46,7 @@ function freshState(code: string): RoomState {
     voteClosed: false,
     chosenGenre: null,
     roundCount: ROUNDS_PER_GAME,
+    secrets: {},
     queue: [],
     round: null,
     error: null,
@@ -63,14 +66,22 @@ function elapsedNow(clip: ClipState): number {
   return Math.max(0, Math.min(raw, clip.limitMs))
 }
 
+/** 128 bits, unguessable, only ever sent to the socket that owns the seat. */
+const newSecret = () => crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, '')
+
 export class RoomDO extends DurableObject {
   private state!: RoomState
+  /** Diagnostics budget per room, so a misbehaving host cannot flood the logs. */
+  private diagCount = 0
+  private diagWindowStart = 0
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
     // Hibernation wipes memory, so rehydrate before serving anything.
     ctx.blockConcurrencyWhile(async () => {
       this.state = (await ctx.storage.get<RoomState>('state')) ?? freshState('----')
+      // Rooms saved before seats had secrets.
+      this.state.secrets ??= {}
     })
   }
 
@@ -177,10 +188,21 @@ export class RoomDO extends DurableObject {
 
   private async onHello(ws: WebSocket, msg: Extract<ClientMessage, { t: 'hello' }>) {
     const name = cleanName(msg.name) || 'Player'
-    let player = msg.playerId ? this.state.players.find((p) => p.id === msg.playerId) : undefined
+
+    /*
+     * Every view lists every player's id, and the host's, so an id proves
+     * nothing. Resuming a seat — the host's included — takes the secret that
+     * was handed to that seat's own socket. Without it a guest could reconnect
+     * as the host, end the game and read every answer, or take another guest's
+     * score, using nothing but what the room had already shown them.
+     */
+    const expected = msg.playerId ? this.state.secrets[msg.playerId] : undefined
+    const proven = Boolean(expected && typeof msg.secret === 'string' && msg.secret === expected)
+    const claimedId = proven ? msg.playerId : null
+    let player = claimedId ? this.state.players.find((p) => p.id === claimedId) : undefined
 
     // A returning host reclaims the room even if their roster entry is gone.
-    const isReturningHost = Boolean(msg.playerId && this.state.hostId === msg.playerId)
+    const isReturningHost = Boolean(claimedId && this.state.hostId === claimedId)
 
     if (!player) {
       if (!isReturningHost && this.state.players.filter((p) => p.claimed).length >= MAX_PLAYERS) {
@@ -188,7 +210,8 @@ export class RoomDO extends DurableObject {
         return
       }
       player = {
-        id: msg.playerId ?? crypto.randomUUID(),
+        // Never adopt an id a client chose: only a proven returning host keeps theirs.
+        id: isReturningHost && claimedId ? claimedId : crypto.randomUUID(),
         name,
         score: 0,
         claimed: true,
@@ -203,10 +226,12 @@ export class RoomDO extends DurableObject {
 
     if (this.state.hostId === null && msg.asHost) this.state.hostId = player.id
 
+    this.state.secrets[player.id] ??= newSecret()
+
     const session: Session = { playerId: player.id, isHost: this.state.hostId === player.id }
     ws.serializeAttachment(session)
 
-    this.send(ws, { t: 'identity', playerId: player.id, isHost: session.isHost })
+    this.send(ws, { t: 'identity', playerId: player.id, secret: this.state.secrets[player.id], isHost: session.isHost })
     await this.save()
     this.broadcast()
   }
@@ -244,12 +269,32 @@ export class RoomDO extends DurableObject {
         target.score += mine.score
         s.players = s.players.filter((p) => p.id !== mine.id)
         if (s.hostId === mine.id) s.hostId = target.id
+        if (s.votes[mine.id]) {
+          s.votes[target.id] = s.votes[mine.id]
+          delete s.votes[mine.id]
+        }
+
+        /*
+         * The device now sits in the claimed seat. It used to keep pointing at
+         * the player just deleted, so its buzzes landed on nobody and a correct
+         * answer scored for no one. Move its credential and every socket it
+         * holds onto the seat, and tell it who it is now.
+         */
+        s.secrets[target.id] = s.secrets[mine.id] ?? newSecret()
+        delete s.secrets[mine.id]
+        for (const other of this.ctx.getWebSockets()) {
+          if (this.session(other)?.playerId !== mine.id) continue
+          const moved: Session = { playerId: target.id, isHost: s.hostId === target.id }
+          other.serializeAttachment(moved)
+          this.send(other, { t: 'identity', playerId: target.id, secret: s.secrets[target.id], isHost: moved.isHost })
+        }
         break
       }
       case 'removePlayer': {
         if (!isHost || msg.playerId === s.hostId) return
         s.players = s.players.filter((p) => p.id !== msg.playerId)
         delete s.votes[msg.playerId]
+        delete s.secrets[msg.playerId]
         break
       }
 
@@ -337,6 +382,27 @@ export class RoomDO extends DurableObject {
         if (!isHost || !s.round) return
         this.freezeClip()
         break
+      }
+      case 'diag': {
+        // Spotify runs in the host's browser, entirely out of the server's
+        // sight, so a clip could play in silence and leave no trace anywhere.
+        // The host reports what it saw; this writes it to the Worker's logs.
+        if (!isHost) return
+        const now = Date.now()
+        if (now - this.diagWindowStart > 60 * 60 * 1000) {
+          this.diagWindowStart = now
+          this.diagCount = 0
+        }
+        if (++this.diagCount > 40) return
+
+        const detail: Record<string, string | number | boolean | null> = {}
+        for (const [key, value] of Object.entries(msg.detail ?? {}).slice(0, 16)) {
+          if (typeof value === 'string') detail[key.slice(0, 40)] = value.slice(0, 160)
+          else if (typeof value === 'number' || typeof value === 'boolean' || value === null) detail[key.slice(0, 40)] = value
+        }
+        console.warn(JSON.stringify({ at: 'playback', room: s.code, event: String(msg.event).slice(0, 40), detail }))
+        // Nothing about the room changed; skip the save and the broadcast.
+        return
       }
       case 'clipStarted': {
         // Spotify has a round trip and a buffer between "play" and audio. The

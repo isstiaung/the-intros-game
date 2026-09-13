@@ -310,6 +310,10 @@ interface SpotifyTrack {
   uri: string
   name: string
   popularity?: number
+  /** Set when a market is given: false for tracks licensed elsewhere. */
+  is_playable?: boolean
+  /** Files a user added from their own disk — the Web API cannot play them. */
+  is_local?: boolean
   artists: { name: string }[]
   album: { name: string; release_date?: string; images: { url: string }[] }
 }
@@ -323,6 +327,18 @@ const toTrack = (t: SpotifyTrack): Track => ({
   artwork: t.album?.images?.[0]?.url ?? null,
   year: t.album?.release_date ? t.album.release_date.slice(0, 4) : null,
 })
+
+/**
+ * A track this account can actually start.
+ *
+ * Queued songs that failed this used to reach the player and play nothing,
+ * while the room showed a running clip. Three kinds slip into results: tracks
+ * licensed only in other countries (Spotify keeps them in playlists and top
+ * tracks, marked unplayable, when a market is given), local files people
+ * dragged into their playlists, and podcast episodes.
+ */
+const playable = (t: SpotifyTrack | null | undefined): t is SpotifyTrack =>
+  Boolean(t?.id && t.uri?.startsWith('spotify:track:') && t.is_playable !== false && !t.is_local)
 
 const norm = (value: string) =>
   value.toLowerCase().normalize('NFKD').replace(/[^a-z0-9 ]/g, '').replace(/\s+/g, ' ').trim()
@@ -349,14 +365,14 @@ async function topTracksFor(artist: string, market: string): Promise<Track[]> {
   if (!id) return []
 
   const top = await call<{ tracks: SpotifyTrack[] }>(`/artists/${id}/top-tracks?market=${market}`)
-  return (top?.tracks ?? []).map(toTrack).map(clean)
+  return (top?.tracks ?? []).filter(playable).map(toTrack).map(clean)
 }
 
 async function trackByPhrase(phrase: string, market: string): Promise<Track | null> {
   const found = await call<{ tracks: { items: SpotifyTrack[] } }>(
     `/search?${new URLSearchParams({ q: phrase, type: 'track', limit: '5', market })}`,
   )
-  const items = found?.tracks?.items ?? []
+  const items = (found?.tracks?.items ?? []).filter(playable)
   if (!items.length) return null
   // Spotify orders by relevance; popularity breaks ties toward the famous cut.
   const best = [...items].sort((a, b) => (b.popularity ?? 0) - (a.popularity ?? 0))[0]
@@ -467,7 +483,7 @@ export async function artistQueue(artistId: string, artistName: string, count: n
   const seen = new Set<string>()
   const out: Track[] = []
   const push = (t: SpotifyTrack) => {
-    if (!t?.id || seen.has(t.id)) return
+    if (!playable(t) || seen.has(t.id)) return
     // The search is loose; keep only tracks actually credited to this act.
     if (!t.artists?.some((a) => norm(a.name) === norm(artistName))) return
     seen.add(t.id)
@@ -487,7 +503,7 @@ export async function decadeQueue(from: number, to: number, count: number, marke
   )
 
   const ranked = [...(found?.tracks?.items ?? [])]
-    .filter((t) => t?.id && t?.uri && t?.name && t.artists?.length)
+    .filter((t) => playable(t) && Boolean(t.name && t.artists?.length))
     .sort((a, b) => (b.popularity ?? 0) - (a.popularity ?? 0))
     .map(toTrack)
     .map(clean)
@@ -558,7 +574,7 @@ export async function tracksFromPlaylist(playlistId: string, count: number, mark
 
   const all = (page?.items ?? [])
     .map((i) => i?.track)
-    .filter((t): t is SpotifyTrack => Boolean(t?.id && t?.uri && t?.name && t?.artists?.length))
+    .filter((t): t is SpotifyTrack => playable(t) && Boolean(t.name && t.artists?.length))
     .map(toTrack)
     .map(clean)
 
@@ -581,20 +597,65 @@ export async function tracksFromPlaylist(playlistId: string, count: number, mark
 
 /* ---------------- playback ---------------- */
 
+export interface CommandResult {
+  ok: boolean
+  status: number
+  /** Spotify's own reason when it gives one, e.g. NO_ACTIVE_DEVICE. */
+  reason: string | null
+}
+
+/**
+ * A player command that reports how it went.
+ *
+ * Commands used to go through call(), which returns null for every failure.
+ * The play request could be refused outright — device gone, track restricted —
+ * and nothing anywhere knew, so the room showed a clip running in silence.
+ */
+async function command(path: string, init: RequestInit = {}, attempt = 0): Promise<CommandResult> {
+  const token = await getToken()
+  if (!token) return { ok: false, status: 401, reason: 'NO_TOKEN' }
+
+  let res: Response
+  try {
+    res = await fetch(`${API}${path}`, { ...init, headers: { ...init.headers, authorization: `Bearer ${token}` } })
+  } catch {
+    return { ok: false, status: 0, reason: 'NETWORK' }
+  }
+
+  if (res.status === 429 && attempt < 2) {
+    // Waiting long mid-round is worse than failing visibly, so cap the pause.
+    const wait = Math.min(Number(res.headers.get('retry-after') ?? '1'), 3)
+    await new Promise((r) => setTimeout(r, wait * 1000))
+    return command(path, init, attempt + 1)
+  }
+  if (res.ok) return { ok: true, status: res.status, reason: null }
+
+  let reason: string | null = null
+  try {
+    const body = (await res.json()) as { error?: { reason?: string; message?: string } }
+    reason = body.error?.reason ?? body.error?.message ?? null
+  } catch {
+    /* not every failure carries a body */
+  }
+  return { ok: false, status: res.status, reason }
+}
+
 /** Starts a track at its very beginning — the whole point of an intros game. */
-export async function playTrack(deviceId: string, uri: string, positionMs = 0) {
-  await call(`/me/player/play?device_id=${deviceId}`, {
+export function playTrack(deviceId: string, uri: string, positionMs = 0): Promise<CommandResult> {
+  return command(`/me/player/play?device_id=${deviceId}`, {
     method: 'PUT',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ uris: [uri], position_ms: positionMs }),
   })
 }
 
-export async function resume(deviceId: string, positionMs: number) {
-  await call(`/me/player/seek?position_ms=${Math.round(positionMs)}&device_id=${deviceId}`, { method: 'PUT' })
-  await call(`/me/player/play?device_id=${deviceId}`, { method: 'PUT' })
+export async function resume(deviceId: string, positionMs: number): Promise<CommandResult> {
+  await command(`/me/player/seek?position_ms=${Math.round(positionMs)}&device_id=${deviceId}`, { method: 'PUT' })
+  // A failed seek only costs position; a failed play costs the sound, so that
+  // is the result worth reporting.
+  return command(`/me/player/play?device_id=${deviceId}`, { method: 'PUT' })
 }
 
-export async function pausePlayback(deviceId: string) {
-  await call(`/me/player/pause?device_id=${deviceId}`, { method: 'PUT' })
+export function pausePlayback(deviceId: string): Promise<CommandResult> {
+  return command(`/me/player/pause?device_id=${deviceId}`, { method: 'PUT' })
 }

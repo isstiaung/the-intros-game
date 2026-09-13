@@ -10,11 +10,49 @@ import { Reveal } from '@/components/Reveal'
 import type { Track } from '@/game/types'
 import { Scoreboard } from '@/components/Scoreboard'
 import { useClipClock } from '@/lib/useClip'
-import { useSpotify, useSpotifyPlayback } from '@/lib/useSpotify'
-import { artistQueue, buildQueue, decadeQueue, tracksFromPlaylist } from '@/lib/spotify'
+import { playbackIssue, useSpotify, useSpotifyPlayback, type PlaybackIssue } from '@/lib/useSpotify'
+import { AnswerHint } from '@/components/AnswerHint'
+import { artistQueue, buildQueue, decadeQueue, pausePlayback, playTrack, tracksFromPlaylist } from '@/lib/spotify'
 import { CategoryPicker } from '@/components/CategoryPicker'
 import { SpotifyGate } from '@/components/SpotifyGate'
 import { readIdentity, useRoom } from '@/lib/useRoom'
+
+/** Coarse browser family for diagnostics — enough to spot autoplay rules, no more. */
+function coarseBrowser(): string {
+  const ua = navigator.userAgent
+  const kind = /Mobi|Android|iPhone|iPad/.test(ua) ? 'mobile' : 'desktop'
+  const name = /Edg\//.test(ua)
+    ? 'edge'
+    : /Firefox\//.test(ua)
+      ? 'firefox'
+      : /Chrome\//.test(ua)
+        ? 'chrome'
+        : /Safari\//.test(ua)
+          ? 'safari'
+          : 'other'
+  return `${name}/${kind}`
+}
+
+/** What to tell a host whose clip went silent, by cause. */
+function problemCopy(p: PlaybackIssue): { title: string; hint: string } {
+  switch (p.kind) {
+    case 'play-rejected':
+      if (p.status === 404) return { title: 'Spotify lost this device', hint: 'Reconnecting now — try again in a moment.' }
+      if (p.status === 403)
+        return { title: 'Spotify won’t play that song', hint: 'It may not be licensed in your country or on this account. Skip it.' }
+      if (p.status === 401) return { title: 'Your Spotify session expired', hint: 'Unlink and link Spotify again, then retry.' }
+      if (p.status === 0) return { title: 'Couldn’t reach Spotify', hint: 'Check the connection, then try again.' }
+      return { title: 'Spotify refused to play that', hint: p.reason ? `Spotify said: ${p.reason}` : `Error ${p.status}.` }
+    case 'no-audio':
+      return { title: 'No sound came out', hint: 'Spotify took the song but nothing started. A fresh try usually fixes it.' }
+    case 'playback-error':
+      return { title: 'Spotify couldn’t load that song', hint: p.reason ?? 'Try again, or skip it.' }
+    case 'autoplay-blocked':
+      return { title: 'The browser blocked the sound', hint: 'Tap Try again — browsers only allow audio straight from a tap.' }
+    default:
+      return { title: 'Spotify dropped this device', hint: 'Reconnecting — this usually takes a second or two.' }
+  }
+}
 
 export default function HostPage({ params }: { params: Promise<{ code: string }> }) {
   const { code } = use(params)
@@ -24,7 +62,8 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
   const [flash, setFlash] = useState(false)
   const [nominees, setNominees] = useState<string[]>([])
   const [rosterName, setRosterName] = useState('')
-  const [peeked, setPeeked] = useState(false)
+  const [listening, setListening] = useState(false)
+  const [listenError, setListenError] = useState<string | null>(null)
   const [stopping, setStopping] = useState(false)
 
   useEffect(() => setName(readIdentity().name || 'Host'), [])
@@ -44,20 +83,70 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
   // The host is the only device that makes a sound, so one Premium account
   // covers the whole room and players never sign into anything.
   const spotify = useSpotify(true)
+  const takeKey = `${round?.index ?? -1}:${round?.stage ?? -1}:${round?.take ?? 0}`
+  // Spotify is linked but its device is still coming up or reconnecting. Starting
+  // a clip now would run the countdown and open the buzzers on silence, because
+  // nothing can play until the device is back. (Unlinked, the clock still runs.)
+  const waitingForDevice =
+    spotify.linked && !spotify.deviceId && (spotify.state === 'connecting' || spotify.state === 'idle')
   useSpotifyPlayback({
     deviceId: spotify.deviceId,
     track: view?.track ?? null,
     clip: round?.clip ?? null,
-    roundKey: `${round?.index ?? -1}:${round?.stage ?? -1}:${round?.take ?? 0}`,
+    roundKey: takeKey,
     serverNow,
     onEnded: handleEnded,
     getPlaybackState: spotify.getPlaybackState,
+    startedAfter: spotify.startedAfter,
     onStarted: handleStarted,
+    onProblem: spotify.raise,
+    holdAudio: listening,
   })
 
-  // A new song (or a longer clue) puts the cover back.
-  const roundStage = `${view?.round?.index ?? -1}:${view?.round?.stage ?? -1}`
-  useEffect(() => setPeeked(false), [roundStage])
+  // A new clue is a fresh attempt; an old failure notice would only mislead.
+  const { clearProblem } = spotify
+  useEffect(() => clearProblem(), [takeKey, clearProblem])
+
+  // Playback happens in this browser, out of the server's sight. Report trouble
+  // to the room so it reaches the Worker's logs and can be investigated.
+  const reported = spotify.problem
+  useEffect(() => {
+    if (!reported) return
+    send({
+      t: 'diag',
+      event: reported.kind,
+      detail: {
+        reason: reported.reason,
+        status: reported.status,
+        track: reported.trackId,
+        device: Boolean(spotify.deviceId),
+        player: spotify.state,
+        visible: document.visibilityState,
+        browser: coarseBrowser(),
+      },
+    })
+    // Once per problem: the other values are context, not triggers.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reported, send])
+
+  // A failed start means nothing is audible. Freeze the clip so the clue isn't
+  // spent in silence and the buzzers close — otherwise the room could buzz on a
+  // song nobody can hear. Try again starts a fresh take.
+  useEffect(() => {
+    if (reported && round?.clip.status === 'playing') send({ t: 'pause' })
+    // Once per problem, judged against the clip as it stood.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reported, send])
+
+  // A failed Play the song at one reveal must not greet the next one.
+  useEffect(() => setListenError(null), [view?.phase, round?.index])
+
+  // Leaving the reveal must silence a song left playing for the room.
+  useEffect(() => {
+    if (view?.phase === 'reveal' || !listening) return
+    if (spotify.deviceId) void pausePlayback(spotify.deviceId)
+    setListening(false)
+  }, [view?.phase, listening, spotify.deviceId])
 
   const mode = view?.mode ?? 'one-phone'
   const copy = MODE_COPY[mode]
@@ -364,10 +453,17 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
                 <button
                   type="button"
                   className="btn btn--go btn--big"
-                  onClick={() => send({ t: canPlay ? 'play' : 'pause' })}
-                  disabled={round.clip.status === 'ended'}
+                  onClick={() => {
+                    if (canPlay) {
+                      // Inside the click, so the browser will allow the sound.
+                      spotify.activate()
+                      spotify.clearProblem()
+                    }
+                    send({ t: canPlay ? 'play' : 'pause' })
+                  }}
+                  disabled={round.clip.status === 'ended' || (Boolean(canPlay) && waitingForDevice)}
                 >
-                  {canPlay ? '▶ Play' : '❚❚ Pause'}
+                  {canPlay && waitingForDevice ? 'Waiting for Spotify…' : canPlay ? '▶ Play' : '❚❚ Pause'}
                 </button>
                 <button
                   type="button"
@@ -390,31 +486,49 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
                 </button>
               </div>
 
-              {/*
-                Hosts play too, so the answer stays covered until they ask for
-                it. Peeking only spoils a round they had already lost: if they
-                recognised the song they can judge without looking, and if they
-                didn't, they weren't scoring it anyway.
-              */}
-              {view.track &&
-                (peeked ? (
-                  <p className="muted tiny">
-                    <span className="pill pill--gold" style={{ marginRight: '0.5rem' }}>Peeked</span>
-                    <strong style={{ color: 'var(--bone)' }}>{view.track.name}</strong> — {view.track.artist}
-                  </p>
-                ) : (
-                  <div className="row" style={{ gap: '0.6rem' }}>
-                    <p className="muted tiny" style={{ margin: 0 }}>Answer hidden so you can play too.</p>
+              {spotify.problem && (
+                <div className="notice stack" role="alert" style={{ gap: '0.5rem' }}>
+                  <strong>{problemCopy(spotify.problem).title}</strong>
+                  <span className="tiny">{problemCopy(spotify.problem).hint}</span>
+                  <div className="row" style={{ gap: '0.4rem' }}>
+                    <button
+                      type="button"
+                      className="btn btn--go"
+                      style={{ padding: '0.35rem 0.9rem', fontSize: '0.75rem' }}
+                      disabled={waitingForDevice}
+                      onClick={() => {
+                        // A fresh take from the top, started inside this click
+                        // so the browser will allow the sound.
+                        spotify.activate()
+                        spotify.clearProblem()
+                        send({ t: 'replay' })
+                        send({ t: 'play' })
+                      }}
+                    >
+                      {waitingForDevice ? 'Waiting for Spotify…' : 'Try again'}
+                    </button>
                     <button
                       type="button"
                       className="btn btn--ghost"
-                      style={{ padding: '0.3rem 0.8rem', fontSize: '0.72rem' }}
-                      onClick={() => setPeeked(true)}
+                      style={{ padding: '0.35rem 0.9rem', fontSize: '0.75rem' }}
+                      onClick={() => {
+                        if (spotify.deviceId) void pausePlayback(spotify.deviceId)
+                        spotify.clearProblem()
+                        send({ t: 'next' })
+                      }}
                     >
-                      Peek
+                      Skip this song
                     </button>
                   </div>
-                ))}
+                </div>
+              )}
+
+              {/*
+                Hosts play too, so the answer stays covered. The hint gives away
+                only as much as the host asks for — the title's shape, a letter,
+                the artist — so checking a guess need not spend the round.
+              */}
+              {view.track && <AnswerHint key={round.index} title={view.track.name} artist={view.track.artist} />}
             </div>
           </div>
 
@@ -460,12 +574,46 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
       {/* ---------------- reveal ---------------- */}
       {view.phase === 'reveal' && view.revealed && (
         <section className="stack">
-          <div className="panel">
+          <div className="panel stack">
             <Reveal
               track={view.revealed}
               winner={round?.winnerId ? byId.get(round.winnerId) : null}
               awarded={round?.awarded ?? null}
             />
+            {/* Nobody getting it is no reason not to hear it. */}
+            {spotify.deviceId && (
+              <div className="row" style={{ gap: '0.5rem' }}>
+                <button
+                  type="button"
+                  className="btn btn--go"
+                  onClick={async () => {
+                    const device = spotify.deviceId
+                    const uri = view?.revealed?.uri
+                    if (!device || !uri) return
+                    setListenError(null)
+                    if (listening) {
+                      await pausePlayback(device)
+                      setListening(false)
+                      return
+                    }
+                    // Unlock audio inside the click, and hold the round's own
+                    // playback off the device before the request goes out.
+                    spotify.activate()
+                    setListening(true)
+                    const result = await playTrack(device, uri, 0)
+                    if (!result.ok) {
+                      setListening(false)
+                      setListenError(
+                        problemCopy(playbackIssue('play-rejected', { status: result.status, reason: result.reason })).title,
+                      )
+                    }
+                  }}
+                >
+                  {listening ? '❚❚ Stop the song' : '▶ Play the song'}
+                </button>
+                {listenError && <span className="muted tiny">{listenError}</span>}
+              </div>
+            )}
           </div>
           <button type="button" className="btn btn--hot btn--big btn--wide" onClick={() => send({ t: 'next' })}>
             Next song
