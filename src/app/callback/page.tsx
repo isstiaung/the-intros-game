@@ -1,6 +1,6 @@
 'use client'
 
-import { Suspense, useEffect, useState } from 'react'
+import { Suspense, useEffect, useRef, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { completeLogin } from '@/lib/spotify'
 
@@ -8,6 +8,9 @@ function Callback() {
   const router = useRouter()
   const params = useSearchParams()
   const [error, setError] = useState<string | null>(null)
+  // The code is single-use; a second run of this effect (StrictMode in dev)
+  // must not spend it and then report the first exchange as a failure.
+  const exchanged = useRef(false)
 
   useEffect(() => {
     const denied = params.get('error')
@@ -22,6 +25,8 @@ function Callback() {
       return
     }
 
+    if (exchanged.current) return
+    exchanged.current = true
     completeLogin(code)
       .then((returnTo) => router.replace(returnTo))
       .catch((err: Error) => setError(err.message))

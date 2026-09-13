@@ -31,6 +31,39 @@ export const MAX_PLAYERS = 12
 export const NAME_MAX = 16
 export const ROOM_CODE_LENGTH = 4
 
+/**
+ * The only messages a guest seat may send. Everything else is the host's, and
+ * the room checks this set once, before the switch, so a new host-only message
+ * cannot ship unguarded the way clipEnded once did.
+ */
+export const GUEST_MESSAGES: ReadonlySet<string> = new Set(['hello', 'ping', 'claim', 'vote', 'buzz'])
+
+/**
+ * Close codes the room uses when a socket must not come back. The client stops
+ * reconnecting on any of these and shows the reason instead.
+ */
+export const ROOM_CLOSE = {
+  removed: 4000,
+  expired: 4001,
+  noRoom: 4002,
+  full: 4003,
+} as const
+
+/** Everyone on the top score, or nobody when the top score is nothing. */
+export function winners<P extends { score: number }>(players: P[]): P[] {
+  const top = Math.max(...players.map((p) => p.score))
+  if (!players.length || top <= 0) return []
+  return players.filter((p) => p.score === top)
+}
+
+/** "Dave wins", "Dave and Priya tie", or "Nobody wins". */
+export function winnerHeadline(players: { name: string; score: number }[]): string {
+  const names = winners(players).map((p) => p.name)
+  if (names.length === 0) return 'Nobody wins'
+  if (names.length === 1) return `${names[0]} wins`
+  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]} tie`
+}
+
 /** The longest the last rung will run before it stops itself. */
 export const CLIP_MS = 30_000
 
@@ -93,21 +126,42 @@ export function normaliseCode(raw: string): string {
  * cut emoji in half — a name of guitars ended in a replacement box on every
  * scoreboard — and could strand combining accents away from their letter.
  */
-function graphemes(text: string): string[] {
-  if (typeof Intl !== 'undefined' && 'Segmenter' in Intl) {
-    return Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text), (s) => s.segment)
+const segmenter =
+  typeof Intl !== 'undefined' && 'Segmenter' in Intl ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null
+
+/**
+ * Lazy on purpose: cleanName stops after sixteen graphemes, and materialising a
+ * megabyte of hostile name first would stall the room's single thread.
+ */
+function* graphemes(text: string): Iterable<string> {
+  if (segmenter) {
+    for (const { segment } of segmenter.segment(text)) yield segment
+    return
   }
-  return Array.from(text)
+  yield* text
 }
 
 /** Room for a full name of emoji families, but not for a name stacked with accents. */
 const NAME_UNITS_MAX = NAME_MAX * 4
 
-export function cleanName(raw: string): string {
+/** A UTF-16 prefix that never ends on a dangling high surrogate. */
+function unitsPrefix(text: string, units: number): string {
+  const cut = text.slice(0, units)
+  return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut
+}
+
+export function cleanName(raw: unknown): string {
+  if (typeof raw !== 'string') return ''
   let name = ''
   let count = 0
   for (const g of graphemes(raw.replace(/\s+/g, ' ').trim())) {
-    if (count === NAME_MAX || name.length + g.length > NAME_UNITS_MAX) break
+    if (count === NAME_MAX) break
+    if (name.length + g.length > NAME_UNITS_MAX) {
+      // A single grapheme wider than the whole budget still yields a name,
+      // truncated, rather than nothing.
+      if (!name) name = unitsPrefix(g, NAME_UNITS_MAX)
+      break
+    }
     name += g
     count++
   }

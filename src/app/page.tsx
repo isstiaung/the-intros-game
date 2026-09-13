@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { cleanName, normaliseCode } from '@/game/rules'
+import { NAME_MAX, cleanName, normaliseCode } from '@/game/rules'
 import { LADDER, POINTS_WRONG } from '@/game/rules'
 import { SITE_DESCRIPTION, SITE_NAME, SITE_URL } from '@/lib/site'
 import { readIdentity, writeIdentity } from '@/lib/useRoom'
@@ -105,7 +105,8 @@ export default function Landing() {
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Your name"
-            maxLength={16}
+            // Generous: the browser counts UTF-16 units, and cleanName is the real cap.
+            maxLength={NAME_MAX * 4}
             autoComplete="nickname"
           />
         </label>

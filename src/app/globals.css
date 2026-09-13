@@ -52,7 +52,7 @@ body {
 
 h1, h2, h3 { margin: 0; line-height: 0.95; }
 p { margin: 0; }
-button { font: inherit; color: inherit; }
+button { font: inherit; color: inherit; touch-action: manipulation; }
 
 .display {
   font-family: var(--font-display), Impact, sans-serif;
@@ -85,6 +85,8 @@ button { font: inherit; color: inherit; }
 
 .stack { display: flex; flex-direction: column; gap: var(--step); }
 .row { display: flex; gap: var(--step); align-items: center; flex-wrap: wrap; }
+/* A field that grows should share its row with the button beside it, not push it to a new line. */
+.row > .field.grow { width: auto; flex: 1 1 12rem; min-width: 0; }
 .spread { display: flex; gap: var(--step); align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .grow { flex: 1 1 auto; }
 .center { text-align: center; }
@@ -268,6 +270,8 @@ button { font: inherit; color: inherit; }
   transition: transform 0.15s ease, background 0.15s ease;
 }
 .tab[data-lead='true'] { background: var(--sun); color: var(--ink); }
+/* The ghost button is bone on ink; on the leader's yellow tab it vanished. */
+.tab[data-lead='true'] .btn--ghost { color: var(--ink); border-color: var(--ink); }
 .tab[data-buzzed='true'] { background: var(--shock); color: var(--ink); transform: translateY(-6px); }
 .tab[data-out='true'] { opacity: 0.42; }
 .tab[data-ghost='true'] { border-style: dashed; box-shadow: none; }
@@ -307,7 +311,12 @@ button { font: inherit; color: inherit; }
 
 /* ---------- choice cards ---------- */
 
-.choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 0.8rem; }
+.choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 0.8rem; align-items: start; }
+
+/* Fingers, not pointers: the scoring and ladder controls need room to hit. */
+@media (pointer: coarse) {
+  .btn, .rung--jump, .mode, .choice__go { min-height: 44px; }
+}
 
 .choice {
   position: relative;

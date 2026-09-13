@@ -172,8 +172,15 @@ export function useSpotify(enabled: boolean) {
     let cancelled = false
 
     ;(async () => {
-      const me = await getMe()
+      // A network failure here used to reject unhandled and leave the host on
+      // "Waiting for Spotify…" with no message and no way back but a reload.
+      const me = await getMe().catch(() => undefined)
       if (cancelled) return
+      if (me === undefined) {
+        setState('error')
+        setError('Could not reach Spotify. Check the connection, then link again.')
+        return
+      }
       if (me === NOT_REGISTERED) {
         setState('not-registered')
         return
@@ -198,13 +205,15 @@ export function useSpotify(enabled: boolean) {
         const player = new window.Spotify.Player({
           name: 'The Intros Game',
           getOAuthToken: (cb) => {
-            void getToken().then((token) => {
-              if (token) return cb(token)
-              // Never calling back leaves the SDK waiting forever in silence.
-              if (cancelled) return
-              setState('error')
-              setError('Spotify session expired. Link it again.')
-            })
+            void getToken()
+              .catch(() => null)
+              .then((token) => {
+                if (token) return cb(token)
+                // Never calling back leaves the SDK waiting forever in silence.
+                if (cancelled) return
+                setState('error')
+                setError(isLinked() ? 'Could not reach Spotify. Check the connection and reload.' : 'Spotify session expired. Link it again.')
+              })
           },
           volume: 0.8,
         })
@@ -360,6 +369,10 @@ export function useSpotifyPlayback({
 }: PlaybackOptions) {
   const startedRef = useRef<string | null>(null)
   const endedRef = useRef(false)
+  /** Whether this device may currently be making a sound we asked for. */
+  const soundingRef = useRef(false)
+  /** The exact clip stamp last acted on, so a re-broadcast of it does nothing. */
+  const actedRef = useRef<string | null>(null)
   const confirmedRef = useRef<string | null>(null)
   /** The device this take's sound was confirmed on. A new device has nothing loaded. */
   const confirmedDeviceRef = useRef<string | null>(null)
@@ -384,10 +397,20 @@ export function useSpotifyPlayback({
 
   useEffect(() => {
     statusRef.current = clip?.status ?? null
-    if (!deviceId || !track || !clip) return
+    if (!deviceId) return
 
-    if (clip.status !== 'playing') {
-      if (startedRef.current === roundKey && !holdAudio) void pausePlayback(deviceId)
+    if (!track || !clip || clip.status !== 'playing') {
+      /*
+       * Whatever this device was asked to play must stop: the clip paused or
+       * ended, a fresh cue replaced it (Again, a longer rung), or Stop tore the
+       * round down. This used to key off the take, which a new cue had already
+       * reset, so a rung change mid-clip left the song running under the new
+       * clue, and Stop left it running under the scores.
+       */
+      if (soundingRef.current && !holdAudio) {
+        soundingRef.current = false
+        void pausePlayback(deviceId)
+      }
       return
     }
 
@@ -446,15 +469,24 @@ export function useSpotifyPlayback({
       })()
     }
 
+    // Every state broadcast carries a fresh clip object; the stamp says
+    // whether anything about playback actually changed.
+    const stamp = `${roundKey}|${deviceId}|${clip.since}|${clip.elapsedMs}`
+
     if (startedRef.current !== roundKey) {
       startedRef.current = roundKey
+      actedRef.current = stamp
+      soundingRef.current = true
       start(0)
-    } else if (clip.elapsedMs > 0) {
+    } else if (clip.elapsedMs > 0 && actedRef.current !== stamp) {
       /*
        * Only a genuine resume moves the audio. Anything else re-running this
-       * effect — notably the server re-stamping the clock the moment sound
-       * starts — must leave it alone, or the room hears the opening twice.
+       * effect — the server re-stamping the clock the moment sound starts, or
+       * a broadcast for a phone reconnecting — must leave it alone, or the room
+       * hears the opening twice and the resumed song skips on every join.
        */
+      actedRef.current = stamp
+      soundingRef.current = true
       const elapsed = elapsedFrom(clip, serverNow())
       if (confirmedRef.current === roundKey && confirmedDeviceRef.current === deviceId) {
         // Sound played on this very device, so the track is loaded: resume it.
@@ -475,23 +507,34 @@ export function useSpotifyPlayback({
 
     // Stop on the rung's limit. The server is authoritative, but this device is
     // the one that has to physically go quiet.
+    const finish = () => {
+      if (endedRef.current) return
+      endedRef.current = true
+      soundingRef.current = false
+      void pausePlayback(deviceId)
+      endedCb.current()
+    }
     const watch = () => {
       if (cancelled) return
       if (elapsedFrom(clip, serverNow()) >= clip.limitMs) {
-        if (!endedRef.current) {
-          endedRef.current = true
-          void pausePlayback(deviceId)
-          endedCb.current()
-        }
+        finish()
         return
       }
       frame = requestAnimationFrame(watch)
     }
     frame = requestAnimationFrame(watch)
+    // Animation frames stop in a background tab or on a locked phone; a timer
+    // still fires, throttled. Without it the whole song played on while the
+    // room's buzzers stayed open.
+    const remaining = clip.limitMs - elapsedFrom(clip, serverNow())
+    const timer = setTimeout(() => {
+      if (!cancelled) finish()
+    }, Math.max(0, remaining) + 250)
 
     return () => {
       cancelled = true
       cancelAnimationFrame(frame)
+      clearTimeout(timer)
     }
   }, [deviceId, track, clip, roundKey, serverNow, getPlaybackState, startedAfter, holdAudio])
 }

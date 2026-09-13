@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ClientMessage, RoomView, ServerMessage } from '@/game/types'
+import { ROOM_CLOSE } from '@/game/rules'
 
 const IDENTITY_KEY = 'intros:identity'
 
@@ -101,6 +102,7 @@ export function useRoom({ code, name, asHost, onBuzz, enabled = true }: Options)
     let ws: WebSocket | null = null
     let pingTimer: ReturnType<typeof setTimeout> | undefined
     let retryTimer: ReturnType<typeof setTimeout> | undefined
+    let pongTimer: ReturnType<typeof setTimeout> | undefined
 
     const connect = () => {
       if (closedRef.current) return
@@ -126,12 +128,19 @@ export function useRoom({ code, name, asHost, onBuzz, enabled = true }: Options)
         // three-second clue cannot wait 7s for a good estimate — then drop to a
         // slow keepalive. Every ping is a billable request that wakes the room
         // from hibernation, so a steady drum would be pure waste once synced.
-        send({ t: 'ping', sent: Date.now() })
+        const ping = () => {
+          send({ t: 'ping', sent: Date.now() })
+          // A socket can die without closing — wifi to cellular, a phone
+          // asleep — and then look live forever. No answer means it is gone.
+          clearTimeout(pongTimer)
+          pongTimer = setTimeout(() => socketRef.current?.close(), 10_000)
+        }
+        ping()
         let sent = 1
         const schedule = () => {
           const converged = sent >= 5
           pingTimer = setTimeout(() => {
-            send({ t: 'ping', sent: Date.now() })
+            ping()
             sent += 1
             schedule()
           }, converged ? 30_000 : 200)
@@ -156,6 +165,7 @@ export function useRoom({ code, name, asHost, onBuzz, enabled = true }: Options)
             writeIdentity({ playerId: msg.playerId, name: nameRef.current })
             break
           case 'pong': {
+            clearTimeout(pongTimer)
             // Offset from a round trip, smoothed by median to shrug off one bad sample.
             const rtt = Date.now() - msg.sent
             const offset = msg.now - (msg.sent + rtt / 2)
@@ -173,10 +183,17 @@ export function useRoom({ code, name, asHost, onBuzz, enabled = true }: Options)
         }
       }
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         clearTimeout(pingTimer)
+        clearTimeout(pongTimer)
         if (closedRef.current) return
         setStatus('lost')
+        // The room said not to come back — removed, expired, full, or no such
+        // room. The reason arrived as an error frame just before the close.
+        if (Object.values(ROOM_CLOSE).includes(event.code as (typeof ROOM_CLOSE)[keyof typeof ROOM_CLOSE])) {
+          closedRef.current = true
+          return
+        }
         // Back off, but stay twitchy enough that a phone waking up rejoins fast.
         const wait = Math.min(500 * 2 ** retryRef.current++, 8_000)
         retryTimer = setTimeout(connect, wait)
@@ -190,6 +207,7 @@ export function useRoom({ code, name, asHost, onBuzz, enabled = true }: Options)
     return () => {
       closedRef.current = true
       clearTimeout(pingTimer)
+      clearTimeout(pongTimer)
       clearTimeout(retryTimer)
       ws?.close()
       socketRef.current = null

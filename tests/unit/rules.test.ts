@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 import {
   LADDER, MAX_ROUNDS, NAME_MAX, clampRounds, cleanName, isLastRung, makeRoomCode, normaliseCode, pointsAtStage,
+  winnerHeadline, winners,
 } from '@/game/rules'
 
 test.describe('the ladder', () => {
@@ -64,5 +65,44 @@ test.describe('hostile names', () => {
   test('cannot smuggle a wall of stacked accents under the character cap', () => {
     const zalgo = cleanName(('Z' + '\u0336'.repeat(200)).repeat(NAME_MAX))
     expect(zalgo.length).toBeLessThanOrEqual(NAME_MAX * 4)
+    expect(zalgo.startsWith('Z')).toBe(true)
+  })
+
+  test('still yield a name when the very first character is over budget', () => {
+    expect(cleanName('Z' + '\u0336'.repeat(70))).toMatch(/^Z/)
+    expect(cleanName('Joh' + '\u0336'.repeat(70) + 'n')).toBe('Jo')
+  })
+
+  test('refuse anything that is not text', () => {
+    expect(cleanName(42)).toBe('')
+    expect(cleanName(null)).toBe('')
+    expect(cleanName(undefined)).toBe('')
+  })
+
+  test('are cut in well under a millisecond however long, since the room is single-threaded', () => {
+    const huge = 'a'.repeat(1_000_000)
+    const started = performance.now()
+    expect(cleanName(huge)).toBe('a'.repeat(NAME_MAX))
+    expect(performance.now() - started).toBeLessThan(50)
+  })
+})
+
+test.describe('the winner', () => {
+  const p = (name: string, score: number) => ({ id: name, name, score })
+
+  test('is everyone on the top score, not whoever joined first', () => {
+    expect(winners([p('Dave', 20), p('Priya', 20), p('Sam', 5)]).map((w) => w.name)).toEqual(['Dave', 'Priya'])
+    expect(winnerHeadline([p('Dave', 20), p('Priya', 20), p('Sam', 5)])).toBe('Dave and Priya tie')
+    expect(winnerHeadline([p('Dave', 20), p('Priya', 20), p('Sam', 20)])).toBe('Dave, Priya and Sam tie')
+  })
+
+  test('is a single name when one player is clear', () => {
+    expect(winnerHeadline([p('Sam', 5), p('Priya', 22)])).toBe('Priya wins')
+  })
+
+  test('is nobody when nobody scored', () => {
+    expect(winners([p('Dave', 0), p('Priya', -5)])).toEqual([])
+    expect(winnerHeadline([p('Dave', 0), p('Priya', 0)])).toBe('Nobody wins')
+    expect(winnerHeadline([])).toBe('Nobody wins')
   })
 })

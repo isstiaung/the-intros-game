@@ -2,12 +2,12 @@
 
 import { use, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { GENRE_BY_ID } from '@/game/genres'
-import { LADDER, MODES, MODE_COPY, isLastRung, pointsAtStage, type Mode } from '@/game/rules'
+import { LADDER, MAX_PLAYERS, MODES, MODE_COPY, NAME_MAX, isLastRung, pointsAtStage, winnerHeadline, type Mode } from '@/game/rules'
 import { GenreCard } from '@/components/GenreCard'
 import { Ladder } from '@/components/Ladder'
 import { Record as RecordClock } from '@/components/Record'
 import { Reveal } from '@/components/Reveal'
-import type { Track } from '@/game/types'
+import type { GenreOption, Track } from '@/game/types'
 import { Scoreboard } from '@/components/Scoreboard'
 import { useClipClock } from '@/lib/useClip'
 import { playbackIssue, useSpotify, useSpotifyPlayback, type PlaybackIssue } from '@/lib/useSpotify'
@@ -60,7 +60,7 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
 
   const [name, setName] = useState('Host')
   const [flash, setFlash] = useState(false)
-  const [nominees, setNominees] = useState<string[]>([])
+  const [nominees, setNominees] = useState<GenreOption[]>([])
   const [rosterName, setRosterName] = useState('')
   const [listening, setListening] = useState(false)
   const [listenError, setListenError] = useState<string | null>(null)
@@ -73,7 +73,7 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
     setTimeout(() => setFlash(false), 450)
   }, [])
 
-  const { view, status, send, serverNow } = useRoom({ code: roomCode, name, asHost: true, onBuzz })
+  const { view, status, error: roomError, send, serverNow } = useRoom({ code: roomCode, name, asHost: true, onBuzz })
   const round = view?.round ?? null
   const elapsed = useClipClock(round?.clip ?? null, serverNow)
 
@@ -84,11 +84,11 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
   // covers the whole room and players never sign into anything.
   const spotify = useSpotify(true)
   const takeKey = `${round?.index ?? -1}:${round?.stage ?? -1}:${round?.take ?? 0}`
-  // Spotify is linked but its device is still coming up or reconnecting. Starting
-  // a clip now would run the countdown and open the buzzers on silence, because
-  // nothing can play until the device is back. (Unlinked, the clock still runs.)
-  const waitingForDevice =
-    spotify.linked && !spotify.deviceId && (spotify.state === 'connecting' || spotify.state === 'idle')
+  // Spotify is linked but has no device: still coming up, reconnecting, or in
+  // trouble. Starting a clip now would run the countdown and open the buzzers
+  // on silence, because nothing can play. (Unlinked, the clock still runs.)
+  const waitingForDevice = spotify.linked && !spotify.deviceId
+  const spotifyBroken = waitingForDevice && spotify.state !== 'connecting' && spotify.state !== 'idle'
   useSpotifyPlayback({
     deviceId: spotify.deviceId,
     track: view?.track ?? null,
@@ -160,9 +160,15 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
   // no access token ever reaches the server and nothing is stored anywhere.
   const buildingRef = useRef<string | null>(null)
   useEffect(() => {
-    if (view?.phase !== 'loading' || !view.chosenGenre) return
-    const key = `${view.chosenGenre.id}:${view.round?.index ?? 0}`
-    if (buildingRef.current === key) return
+    if (view?.phase !== 'loading' || !view.chosenGenre) {
+      // Leaving the loading phase, however it ended, frees the guard. It used
+      // to stick for the session: a failed build could never be retried, and
+      // "another round, same music" sat on "Queueing up" forever.
+      buildingRef.current = null
+      return
+    }
+    const key = `${view.chosenGenre.id}:${Date.now()}`
+    if (buildingRef.current?.startsWith(`${view.chosenGenre.id}:`)) return
     buildingRef.current = key
 
     const market = spotify.user?.country ?? 'US'
@@ -188,23 +194,41 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
 
     work
       .then((tracks) => {
+        // A build the host walked away from must not land on a newer choice.
+        if (buildingRef.current !== key) return
         if (tracks.length < 5) {
           send({ t: 'queueFailed', reason: 'Spotify only found a handful of songs for that genre. Try another.' })
         } else {
           send({ t: 'setQueue', tracks })
         }
       })
-      .catch(() => send({ t: 'queueFailed', reason: 'Could not reach Spotify. Check your connection and try again.' }))
-  }, [view?.phase, view?.chosenGenre, view?.round?.index, spotify.user?.country, send])
+      .catch(() => {
+        if (buildingRef.current !== key) return
+        send({ t: 'queueFailed', reason: 'Could not reach Spotify. Check your connection and try again.' })
+      })
+  }, [view?.phase, view?.chosenGenre, spotify.user?.country, send])
+
+  // Nominations belong to one trip through the genre phase, not the whole night.
+  useEffect(() => {
+    if (view?.phase === 'lobby') setNominees([])
+  }, [view?.phase])
 
   const picked = view?.chosenGenre?.id ?? null
   const choose = (option: { id: string; label: string; emoji: string }) => send({ t: 'chooseGenre', option })
 
-  function toggleNominee(id: string) {
+  function toggleNominee(option: GenreOption) {
     setNominees((current) =>
-      current.includes(id) ? current.filter((g) => g !== id) : current.length >= 4 ? current : [...current, id],
+      current.some((g) => g.id === option.id)
+        ? current.filter((g) => g.id !== option.id)
+        : current.length >= 4
+          ? current
+          : [...current, option],
     )
   }
+
+  const guests = players.filter((p) => p.id !== view?.hostId)
+  // The host does not vote, and neither do empty roster seats or phones that left.
+  const voters = guests.filter((p) => p.claimed && p.connected).length
 
   if (!view) {
     return (
@@ -298,6 +322,7 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
       )}
 
       {view.error && <p className="notice">{view.error}</p>}
+      {roomError && <p className="notice">{roomError}</p>}
 
       {/* ---------------- lobby ---------------- */}
       {view.phase === 'lobby' && (
@@ -318,7 +343,26 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
             <section className="panel stack center">
               <p className="eyebrow">Everyone goes to this page and puts in</p>
               <p className="code-shout">{view.code}</p>
-              <p className="muted tiny">{players.length ? `${players.length} in the room` : 'Nobody’s here yet.'}</p>
+              <p className="muted tiny">{guests.length ? `${guests.length} in the room` : 'Nobody’s here yet.'}</p>
+              {/* Who is actually in, and a way to drop a stray or a duplicate. */}
+              {guests.length > 0 && (
+                <div className="row" style={{ justifyContent: 'center' }}>
+                  {guests.map((p) => (
+                    <span key={p.id} className="pill row" style={{ gap: '0.4rem', opacity: p.connected ? 1 : 0.55 }}>
+                      {p.name}
+                      <button
+                        type="button"
+                        className="btn btn--ghost"
+                        style={{ padding: '0.1rem 0.5rem', fontSize: '0.65rem' }}
+                        aria-label={`Remove ${p.name}`}
+                        onClick={() => send({ t: 'removePlayer', playerId: p.id })}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
             </section>
           ) : (
             <section className="panel stack">
@@ -337,10 +381,11 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
                   className="field grow"
                   value={rosterName}
                   onChange={(e) => setRosterName(e.target.value)}
-                  placeholder="Add a name"
-                  maxLength={16}
+                  placeholder={players.length >= MAX_PLAYERS ? `That’s the lot — ${MAX_PLAYERS} is the limit` : 'Add a name'}
+                  maxLength={NAME_MAX * 4}
+                  disabled={players.length >= MAX_PLAYERS}
                 />
-                <button className="btn btn--go" type="submit">Add</button>
+                <button className="btn btn--go" type="submit" disabled={players.length >= MAX_PLAYERS}>Add</button>
               </form>
               <Scoreboard players={players} round={null} hostId={view.hostId} />
             </section>
@@ -368,7 +413,7 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
                 onPick={(option) => choose(option)}
                 onStart={() => send({ t: 'start' })}
                 nominating={mode !== 'one-phone'}
-                nominees={nominees}
+                nominees={nominees.map((g) => g.id)}
                 onToggleNominee={toggleNominee}
                 roundCount={view.roundCount}
                 onRoundCount={(count) => send({ t: 'setRoundCount', count })}
@@ -379,7 +424,7 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
                   type="button"
                   className="btn btn--hot btn--wide"
                   disabled={nominees.length !== 4}
-                  onClick={() => send({ t: 'nominateGenres', genreIds: nominees })}
+                  onClick={() => send({ t: 'nominateGenres', options: nominees })}
                 >
                   {nominees.length === 4 ? 'Put it to the room' : `Pick ${4 - nominees.length} more`}
                 </button>
@@ -388,7 +433,7 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
           ) : (
             <>
               <p className="eyebrow">
-                {view.voteClosed ? 'The room has spoken' : `Voting · ${view.votesIn} of ${players.length} in`}
+                {view.voteClosed ? 'The room has spoken' : `Voting · ${view.votesIn} of ${voters} in`}
               </p>
               <div className="choices">
                 {view.genreOptions.map((g) => {
@@ -432,7 +477,7 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
           <p className="display" style={{ fontSize: '1.6rem' }}>
             {view.chosenGenre?.emoji} {view.chosenGenre?.label}
           </p>
-          <p className="muted tiny">Twenty songs, thirty seconds each.</p>
+          <p className="muted tiny">{view.roundCount} songs, up to thirty seconds each.</p>
         </section>
       )}
 
@@ -463,7 +508,7 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
                   }}
                   disabled={round.clip.status === 'ended' || (Boolean(canPlay) && waitingForDevice)}
                 >
-                  {canPlay && waitingForDevice ? 'Waiting for Spotify…' : canPlay ? '▶ Play' : '❚❚ Pause'}
+                  {canPlay && spotifyBroken ? 'Fix Spotify first' : canPlay && waitingForDevice ? 'Waiting for Spotify…' : canPlay ? '▶ Play' : '❚❚ Pause'}
                 </button>
                 <button
                   type="button"
@@ -476,7 +521,7 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
                 <button
                   type="button"
                   className="btn btn--gold"
-                  onClick={() => send({ t: 'extend' })}
+                  onClick={() => send({ t: 'extend', from: round.stage })}
                   disabled={isLastRung(round.stage)}
                 >
                   {isLastRung(round.stage) ? 'No more clue' : `Give them ${LADDER[round.stage + 1].ms / 1000}s`}
@@ -514,7 +559,7 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
                       onClick={() => {
                         if (spotify.deviceId) void pausePlayback(spotify.deviceId)
                         spotify.clearProblem()
-                        send({ t: 'next' })
+                        send({ t: 'next', index: round.index })
                       }}
                     >
                       Skip this song
@@ -615,7 +660,7 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
               </div>
             )}
           </div>
-          <button type="button" className="btn btn--hot btn--big btn--wide" onClick={() => send({ t: 'next' })}>
+          <button type="button" className="btn btn--hot btn--big btn--wide" onClick={() => send({ t: 'next', index: round?.index })}>
             Next song
           </button>
           <div className="panel stack">
@@ -630,7 +675,7 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
         <section className="panel stack center">
           <p className="eyebrow">That’s the lot</p>
           <h2 className="display" style={{ fontSize: 'clamp(2rem,7vw,3.4rem)', color: 'var(--sun)' }}>
-            {[...players].sort((a, b) => b.score - a.score)[0]?.name ?? 'Nobody'} wins
+            {winnerHeadline(players)}
           </h2>
           <Scoreboard players={players} round={null} hostId={view.hostId} />
           <div className="row" style={{ justifyContent: 'center' }}>

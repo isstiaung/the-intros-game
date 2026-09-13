@@ -109,7 +109,9 @@ export type ClientMessage =
   | { t: 'addRoster'; name: string }
   | { t: 'claim'; playerId: string }
   | { t: 'removePlayer'; playerId: string }
-  | { t: 'nominateGenres'; genreIds: string[] }
+  // Curated genres by id, or any browsed option (a decade, a language, a
+  // playlist) whole — the room cannot look those up.
+  | { t: 'nominateGenres'; genreIds?: string[]; options?: GenreOption[] }
   | { t: 'vote'; genreId: string }
   | { t: 'closeVote' }
   // Carries the whole option, so a Spotify playlist can stand in for a genre.
@@ -129,7 +131,8 @@ export type ClientMessage =
   // Playback trouble seen in the host's browser, where the server cannot look.
   // Recorded only so it lands in the Worker's logs.
   | { t: 'diag'; event: string; detail: Record<string, string | number | boolean | null> }
-  | { t: 'extend' }
+  // `from` is the rung being left, so a double-tap cannot climb two rungs.
+  | { t: 'extend'; from?: number }
   // Play the same clue again from the top, without moving up the ladder.
   | { t: 'replay' }
   // Jump straight to a longer rung, skipping the ones between.
@@ -139,7 +142,8 @@ export type ClientMessage =
   | { t: 'award'; playerId: string }
   | { t: 'dock'; playerId: string }
   | { t: 'reveal' }
-  | { t: 'next' }
+  // `index` is the song being left, so a double-tap cannot skip one unheard.
+  | { t: 'next'; index?: number }
   // Ways out of a game in progress, all host-only.
   | { t: 'backToGenre' }   // keep the scores, pick different music
   | { t: 'endGame' }       // stop here and crown whoever is ahead

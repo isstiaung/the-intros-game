@@ -1,7 +1,7 @@
 'use client'
 
 import { use, useCallback, useEffect, useState } from 'react'
-import { cleanName, pointsAtStage } from '@/game/rules'
+import { NAME_MAX, cleanName, pointsAtStage, winnerHeadline } from '@/game/rules'
 import { Record as RecordClock } from '@/components/Record'
 import { Reveal } from '@/components/Reveal'
 import { Scoreboard } from '@/components/Scoreboard'
@@ -29,7 +29,7 @@ export default function PlayPage({ params }: { params: Promise<{ code: string }>
     setTimeout(() => setFlash(false), 450)
   }, [])
 
-  const { view, status, send, serverNow } = useRoom({
+  const { view, status, error, send, serverNow } = useRoom({
     code: roomCode,
     name,
     asHost: false,
@@ -45,8 +45,19 @@ export default function PlayPage({ params }: { params: Promise<{ code: string }>
   const unclaimed = view?.players.filter((p) => !p.claimed) ?? []
   const lockedOut = round?.lockedOut.includes(view?.you.id ?? '') ?? false
   const alreadyIn = round?.buzzes.some((b) => b.playerId === view?.you.id && b.verdict === 'pending') ?? false
+  // A buzz sent while the socket is down is silently dropped, so the button
+  // must not look armed then.
   const canBuzz =
-    view?.phase === 'round' && round?.clip.status === 'playing' && !lockedOut && !alreadyIn && !round?.winnerId
+    status === 'live' &&
+    view?.phase === 'round' &&
+    round?.clip.status === 'playing' &&
+    !lockedOut &&
+    !alreadyIn &&
+    !round?.winnerId
+  const someoneElseIn = round?.buzzes.find((b) => b.verdict === 'pending' && b.playerId !== view?.you.id) ?? null
+  const someoneElse = someoneElseIn ? (view?.players.find((p) => p.id === someoneElseIn.playerId)?.name ?? 'Someone') : null
+  // The host does not vote, and neither do empty roster seats or phones that left.
+  const voters = view ? view.players.filter((p) => p.claimed && p.connected && p.id !== view.hostId).length : 0
 
   /* ---------------- name gate ---------------- */
   if (!joined) {
@@ -75,7 +86,8 @@ export default function PlayPage({ params }: { params: Promise<{ code: string }>
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="Your name"
-              maxLength={16}
+              // Generous: the browser counts UTF-16 units, and cleanName is the real cap.
+              maxLength={NAME_MAX * 4}
               autoFocus
             />
           </label>
@@ -90,8 +102,18 @@ export default function PlayPage({ params }: { params: Promise<{ code: string }>
   if (!view) {
     return (
       <main className="shell center stack" style={{ minHeight: '100dvh', justifyContent: 'center' }}>
-        <p className="eyebrow">{status === 'lost' ? 'Reconnecting…' : 'Finding the room…'}</p>
-        <p className="code-shout">{roomCode}</p>
+        {error ? (
+          <>
+            <p className="notice">{error}</p>
+            <p className="code-shout">{roomCode}</p>
+            <a className="btn btn--go" href="/">Back to the start</a>
+          </>
+        ) : (
+          <>
+            <p className="eyebrow">{status === 'lost' ? 'Reconnecting…' : 'Finding the room…'}</p>
+            <p className="code-shout">{roomCode}</p>
+          </>
+        )}
       </main>
     )
   }
@@ -100,6 +122,12 @@ export default function PlayPage({ params }: { params: Promise<{ code: string }>
     <main className="shell stack" style={{ maxWidth: '520px', minHeight: '100dvh' }}>
       <div className="flash" data-on={flash} />
       <h1 className="sr-only">Room {view.code}</h1>
+
+      {error && (
+        <p className="notice">
+          {error} <a href="/" style={{ color: 'inherit' }}>Back to the start</a>
+        </p>
+      )}
 
       <header className="spread">
         <div className="row" style={{ gap: '0.5rem' }}>
@@ -171,7 +199,7 @@ export default function PlayPage({ params }: { params: Promise<{ code: string }>
                   </button>
                 ))}
               </div>
-              <p className="muted tiny center">{view.votesIn} of {view.players.length} voted</p>
+              <p className="muted tiny center">{view.votesIn} of {voters} voted</p>
             </>
           )}
         </section>
@@ -198,7 +226,19 @@ export default function PlayPage({ params }: { params: Promise<{ code: string }>
                 disabled={!canBuzz}
                 onClick={() => send({ t: 'buzz' })}
               >
-                {lockedOut ? 'Out this round' : alreadyIn ? 'In!' : round.clip.status === 'playing' ? 'Buzz' : 'Wait…'}
+                {lockedOut
+                  ? 'Out this round'
+                  : alreadyIn
+                    ? 'In!'
+                    : status !== 'live'
+                      ? 'Reconnecting…'
+                      : someoneElse
+                        ? `${someoneElse} is in`
+                        : round.clip.status === 'playing'
+                          ? 'Buzz'
+                          : round.clip.status === 'ended'
+                            ? 'Time’s up'
+                            : 'Wait…'}
               </button>
 
               <p className="muted tiny center">
@@ -206,9 +246,17 @@ export default function PlayPage({ params }: { params: Promise<{ code: string }>
                   ? 'You’re out until the host lengthens the clip.'
                   : alreadyIn
                     ? 'Say it out loud.'
-                    : round.clip.status === 'playing'
-                      ? 'Hit it the moment you know.'
-                      : 'Buzzer goes live when the clip plays.'}
+                    : status !== 'live'
+                      ? 'Getting back into the room.'
+                      : someoneElse
+                        ? `${someoneElse} buzzed first. The host is judging.`
+                        : round.clip.status === 'playing'
+                          ? 'Hit it the moment you know.'
+                          : round.clip.status === 'ended'
+                            ? 'The clip ran out. The host decides what’s next.'
+                            : round.clip.status === 'paused'
+                              ? 'Paused. The host will start it again.'
+                              : 'Buzzer goes live when the clip plays.'}
               </p>
             </>
           )}
@@ -231,7 +279,7 @@ export default function PlayPage({ params }: { params: Promise<{ code: string }>
         <section className="panel stack center">
           <p className="eyebrow">That’s the lot</p>
           <h2 className="display" style={{ fontSize: '2rem', color: 'var(--sun)' }}>
-            {[...view.players].sort((a, b) => b.score - a.score)[0]?.name ?? 'Nobody'} wins
+            {winnerHeadline(view.players)}
           </h2>
           <Scoreboard players={view.players} round={null} hostId={view.hostId} />
         </section>

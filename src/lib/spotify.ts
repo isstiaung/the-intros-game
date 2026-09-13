@@ -254,17 +254,36 @@ export async function getToken(): Promise<string | null> {
 
   if (Date.now() < auth.expiresAt - 60_000) return auth.accessToken
 
-  const res = await fetch(TOKEN, {
-    method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      client_id: getClientId(),
-      grant_type: 'refresh_token',
-      refresh_token: auth.refreshToken,
-    }),
+  // One refresh at a time. Spotify rotates the refresh token, so five parallel
+  // searches each refreshing at the hour mark left four holding a dead token —
+  // and logging the host out mid-game.
+  refreshing ??= refresh(auth).finally(() => {
+    refreshing = null
   })
+  return refreshing
+}
+
+let refreshing: Promise<string | null> | null = null
+
+async function refresh(auth: StoredAuth): Promise<string | null> {
+  let res: Response
+  try {
+    res = await fetch(TOKEN, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: getClientId(),
+        grant_type: 'refresh_token',
+        refresh_token: auth.refreshToken,
+      }),
+    })
+  } catch {
+    // No network is not a dead link. Keep it and let the caller fail softly.
+    return null
+  }
   if (!res.ok) {
-    logout()
+    // Only a refused token means the link is gone; a 5xx or a rate limit does not.
+    if (res.status === 400 || res.status === 401) logout()
     return null
   }
 
@@ -283,7 +302,7 @@ export async function getToken(): Promise<string | null> {
 
 /* ---------------- API ---------------- */
 
-async function call<T>(path: string, init: RequestInit = {}): Promise<T | null> {
+async function call<T>(path: string, init: RequestInit = {}, attempt = 0): Promise<T | null> {
   const token = await getToken()
   if (!token) return null
 
@@ -292,11 +311,13 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T | null> 
     headers: { ...init.headers, authorization: `Bearer ${token}` },
   })
 
-  if (res.status === 429) {
-    // Spotify tells us exactly how long to wait; obliging is cheaper than failing.
-    const wait = Number(res.headers.get('retry-after') ?? '1')
+  if (res.status === 429 && attempt < 3) {
+    // Spotify says how long to wait; oblige, within reason. A dev-mode app can
+    // be told to wait hours, and the room cannot sit on "Queueing up" for that.
+    const header = Number(res.headers.get('retry-after'))
+    const wait = Math.min(Number.isFinite(header) && header > 0 ? header : 1, 10)
     await new Promise((r) => setTimeout(r, (wait + 1) * 1000))
-    return call<T>(path, init)
+    return call<T>(path, init, attempt + 1)
   }
   if (!res.ok) return null
   if (res.status === 204) return {} as T
@@ -377,6 +398,12 @@ function clean(track: Track): Track {
   return { ...track, name: name || track.name }
 }
 
+/**
+ * The same song under two ids — the original cut and a compilation's — is one
+ * answer, and one answer must not come up twice in a game.
+ */
+const songKey = (t: Track) => `${norm(t.name)}|${norm(t.artist)}`
+
 async function topTracksFor(artist: string, market: string): Promise<Track[]> {
   const found = await call<{ artists: { items: { id: string; name: string }[] } }>(
     `/search?${new URLSearchParams({ q: artist, type: 'artist', limit: '1', market })}`,
@@ -442,7 +469,8 @@ export async function buildQueue(genre: Genre, count: number, market: string): P
     return shuffle(out).slice(0, count)
   }
 
-  const perArtist = 2
+  // Two per act keeps a round varied; a long game from a short seed list needs three.
+  const perArtist = count > genre.seeds.length * 2 ? 3 : 2
   const picked = shuffle(genre.seeds).slice(0, Math.ceil(count / perArtist) + 3)
   const batches = await mapLimit(picked, 5, (a) => topTracksFor(a, market))
 
@@ -453,9 +481,9 @@ export async function buildQueue(genre: Genre, count: number, market: string): P
     for (const pool of batches) {
       if (chosen.length >= count) break
       const track = pool[depth]
-      if (!track || seen.has(track.id)) continue
+      if (!track || seen.has(songKey(track))) continue
       if (depth >= perArtist) continue
-      seen.add(track.id)
+      seen.add(songKey(track))
       chosen.push(track)
     }
   }
@@ -496,18 +524,21 @@ export async function artistQueue(artistId: string, artistName: string, count: n
   const [top, wider] = await Promise.all([
     call<{ tracks: SpotifyTrack[] }>(`/artists/${artistId}/top-tracks?market=${market}`),
     call<{ tracks: { items: SpotifyTrack[] } }>(
-      `/search?${new URLSearchParams({ q: `artist:"${artistName}"`, type: 'track', limit: '50', market })}`,
+      // A quote inside the name ("Weird Al" Yankovic) would break the filter syntax.
+      `/search?${new URLSearchParams({ q: `artist:"${artistName.replace(/"/g, '')}"`, type: 'track', limit: '50', market })}`,
     ),
   ])
 
   const seen = new Set<string>()
   const out: Track[] = []
   const push = (t: SpotifyTrack) => {
-    if (!playable(t) || seen.has(t.id)) return
+    if (!playable(t)) return
     // The search is loose; keep only tracks actually credited to this act.
     if (!t.artists?.some((a) => norm(a.name) === norm(artistName))) return
-    seen.add(t.id)
-    out.push(clean(toTrack(t)))
+    const track = clean(toTrack(t))
+    if (seen.has(songKey(track))) return
+    seen.add(songKey(track))
+    out.push(track)
   }
 
   for (const t of top?.tracks ?? []) push(t)
@@ -530,11 +561,14 @@ export async function decadeQueue(from: number, to: number, count: number, marke
 
   const perArtist = 2
   const used = new Map<string, number>()
+  const seen = new Set<string>()
   const out: Track[] = []
   for (const t of ranked) {
     if (out.length >= count) break
+    if (seen.has(songKey(t))) continue
     const n = used.get(t.artist) ?? 0
     if (n >= perArtist) continue
+    seen.add(songKey(t))
     used.set(t.artist, n + 1)
     out.push(t)
   }
@@ -561,6 +595,8 @@ export interface PlaylistPage {
   items: PlaylistHit[]
   /** How many Spotify says exist, so we know whether to offer more. */
   total: number
+  /** The offset of the next page. Not items.length: thin playlists are filtered out. */
+  next: number
 }
 
 export async function searchPlaylists(query: string, market: string, offset = 0): Promise<PlaylistPage> {
@@ -571,7 +607,8 @@ export async function searchPlaylists(query: string, market: string, offset = 0)
     }
   }>(`/search?${new URLSearchParams({ q: query, type: 'playlist', limit: '12', offset: String(offset), market })}`)
 
-  const items = (found?.playlists?.items ?? [])
+  const raw = found?.playlists?.items ?? []
+  const items = raw
     .filter((p): p is NonNullable<typeof p> => Boolean(p?.id && p?.name))
     .map((p) => ({
       id: p.id,
@@ -583,20 +620,28 @@ export async function searchPlaylists(query: string, market: string, offset = 0)
     // A handful of tracks will not fill a game.
     .filter((p) => p.tracks === 0 || p.tracks >= 10)
 
-  return { items, total: found?.playlists?.total ?? items.length }
+  const total = found?.playlists?.total ?? items.length
+  return { items, total, next: raw.length ? offset + raw.length : total }
 }
 
 /** Pulls a round out of a playlist, capping any one act so it stays varied. */
 export async function tracksFromPlaylist(playlistId: string, count: number, market: string): Promise<Track[]> {
-  const page = await call<{ items: ({ track: SpotifyTrack | null } | null)[] }>(
-    `/playlists/${playlistId}/tracks?${new URLSearchParams({ limit: '100', market })}`,
-  )
-
-  const all = (page?.items ?? [])
-    .map((i) => i?.track)
-    .filter((t): t is SpotifyTrack => playable(t) && Boolean(t.name && t.artists?.length))
-    .map(toTrack)
-    .map(clean)
+  // A big playlist is often front-loaded by a few acts — the first hundred of
+  // "This Is Taylor Swift" is one artist — so read further in before giving
+  // up, but not the whole thing.
+  const all: Track[] = []
+  for (let offset = 0; offset < 300; offset += 100) {
+    const page = await call<{ items: ({ track: SpotifyTrack | null } | null)[]; next?: string | null }>(
+      `/playlists/${playlistId}/tracks?${new URLSearchParams({ limit: '100', offset: String(offset), market })}`,
+    )
+    const got = (page?.items ?? [])
+      .map((i) => i?.track)
+      .filter((t): t is SpotifyTrack => playable(t) && Boolean(t.name && t.artists?.length))
+      .map(toTrack)
+      .map(clean)
+    all.push(...got)
+    if (!page?.next || all.length >= count * 3) break
+  }
 
   const perArtist = 2
   const used = new Map<string, number>()
@@ -605,10 +650,10 @@ export async function tracksFromPlaylist(playlistId: string, count: number, mark
 
   for (const track of shuffle(all)) {
     if (chosen.length >= count) break
-    if (seen.has(track.id)) continue
+    if (seen.has(songKey(track))) continue
     const n = used.get(track.artist) ?? 0
     if (n >= perArtist) continue
-    seen.add(track.id)
+    seen.add(songKey(track))
     used.set(track.artist, n + 1)
     chosen.push(track)
   }

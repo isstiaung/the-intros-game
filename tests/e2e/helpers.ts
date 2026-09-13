@@ -85,9 +85,14 @@ export function connect(code: string, options: ConnectOptions): Promise<Client> 
         asHost: Boolean(options.asHost),
       }),
     )
-    ws.addEventListener('error', () => {
-      if (!settled) reject(new Error(`socket error for ${options.name}`))
-    })
+    const fail = (reason: string) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      ws.close()
+      reject(new Error(reason))
+    }
+    ws.addEventListener('error', () => fail(`socket error for ${options.name}`))
     ws.addEventListener('message', (event) => {
       const frame = String(event.data)
       client.frames.push(frame)
@@ -100,6 +105,9 @@ export function connect(code: string, options: ConnectOptions): Promise<Client> 
         client.buzzes.push(message.name)
       } else if (message.t === 'pong') {
         client.pongs.push(message.sent)
+      } else if (message.t === 'error' && !settled) {
+        // The room turned the hello down — full, not open, expired.
+        fail(message.message)
       } else if (message.t === 'state') {
         client.view = message.view
         if (!settled) {

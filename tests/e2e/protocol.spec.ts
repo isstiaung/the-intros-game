@@ -1,5 +1,15 @@
 import { expect, test } from '@playwright/test'
 import { connect, createRoom, playbackLines, startRound, sync, tracks, until, workerLog } from './helpers'
+import { GUEST_MESSAGES } from '../../src/game/rules'
+import type { ClientMessage } from '../../src/game/types'
+
+/** Every message type the protocol has, so the host-only check covers all of them. */
+const EVERY_TYPE: ClientMessage['t'][] = [
+  'hello', 'ping', 'setMode', 'addRoster', 'claim', 'removePlayer', 'nominateGenres', 'vote', 'closeVote',
+  'chooseGenre', 'setRoundCount', 'start', 'setQueue', 'queueFailed', 'play', 'pause', 'clipEnded', 'clipStarted',
+  'diag', 'extend', 'replay', 'setStage', 'buzz', 'judge', 'award', 'dock', 'reveal', 'next', 'backToGenre',
+  'endGame', 'restart',
+]
 
 test.describe('the ladder', () => {
   test('replay re-cues the same rung and extend moves up it', async () => {
@@ -123,17 +133,35 @@ test.describe('guests cannot run the game', () => {
     host.send({ t: 'play' })
     await until(() => host.view.round?.clip.status === 'playing', 'play')
 
-    for (const t of ['clipEnded', 'clipStarted', 'pause', 'extend', 'replay', 'reveal', 'next', 'endGame', 'restart']) {
-      guest.sendRaw({ t })
+    // Plausible payloads for each, so a handler that checks its arguments
+    // before its sender is still exercised.
+    const payload: Partial<Record<ClientMessage['t'], object>> = {
+      setMode: { mode: 'buzzers' },
+      addRoster: { name: 'Intruder' },
+      removePlayer: { playerId: host.id },
+      nominateGenres: { genreIds: ['grunge'] },
+      chooseGenre: { option: { id: 'grunge', label: 'Grunge', emoji: '🎸' } },
+      setRoundCount: { count: 5 },
+      setQueue: { tracks: tracks(5) },
+      queueFailed: { reason: 'nope' },
+      diag: { event: 'x', detail: {} },
+      setStage: { stage: 4 },
+      judge: { playerId: guest.id, correct: true },
+      award: { playerId: guest.id },
+      dock: { playerId: host.id },
     }
-    guest.sendRaw({ t: 'setStage', stage: 4 })
-    guest.sendRaw({ t: 'award', playerId: guest.id })
+    const hostOnly = EVERY_TYPE.filter((t) => !GUEST_MESSAGES.has(t))
+    expect(hostOnly.length).toBeGreaterThan(20)
+    for (const t of hostOnly) guest.sendRaw({ t, ...(payload[t] ?? {}) })
     await sync(guest)
     await sync(host)
 
     expect(host.view.phase).toBe('round')
+    expect(host.view.mode).toBe('one-phone')
     expect(host.view.round).toMatchObject({ index: 0, stage: 0, take: 0, clip: { status: 'playing' } })
+    expect(host.view.players.map((p) => p.id).sort()).toEqual([host.id, guest.id].sort())
     expect(host.view.players.find((p) => p.id === guest.id)?.score).toBe(0)
+    expect(host.view.players.find((p) => p.id === host.id)?.score).toBe(0)
     host.close()
     guest.close()
   })

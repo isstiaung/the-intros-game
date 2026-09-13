@@ -25,11 +25,14 @@ test.describe('the clip clock', () => {
 
   test('keeps moving when our estimate of the server clock runs behind', () => {
     // The regression: a negative reading clamped to zero and froze the countdown.
-    const now = Date.now()
+    const now = 5_000_000
     const arrived = now - 700
     const estimateBehind = now - 800
-    const elapsed = elapsedFrom(clip({ since: now }), estimateBehind, arrived)
-    expect(elapsed).toBeGreaterThanOrEqual(700)
-    expect(elapsed).toBeLessThan(800)
+    // The wall clock is injected, so a slow test runner cannot make this flake.
+    expect(elapsedFrom(clip({ since: now }), estimateBehind, arrived, now)).toBe(700)
+  })
+
+  test('the arrival floor never exceeds the rung', () => {
+    expect(elapsedFrom(clip(), 0, 0, 10_000)).toBe(3000)
   })
 })

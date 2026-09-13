@@ -4,8 +4,8 @@ import type {
 } from '../src/game/types'
 import { GENRE_BY_ID, toOption } from '../src/game/genres'
 import {
-  LADDER, MAX_PLAYERS, POINTS_WRONG, ROUNDS_PER_GAME, cleanName, clampRounds, clipMsAtStage,
-  isLastRung, pointsAtStage, type Mode,
+  GUEST_MESSAGES, LADDER, MAX_PLAYERS, POINTS_WRONG, ROOM_CLOSE, ROUNDS_PER_GAME, cleanName, clampRounds,
+  clipMsAtStage, isLastRung, pointsAtStage, type Mode,
 } from '../src/game/rules'
 
 /** Rooms are ephemeral: an idle one evicts itself rather than lingering. */
@@ -92,8 +92,13 @@ export class RoomDO extends DurableObject {
 
   async alarm() {
     await this.ctx.storage.deleteAll()
+    // Memory must go too: the closes below fire presence updates, and a
+    // reconnecting tab would otherwise prove its old secret against the
+    // in-memory copy and save the whole room straight back.
+    this.state = freshState(this.state.code)
     for (const ws of this.ctx.getWebSockets()) {
-      ws.close(1000, 'room expired')
+      this.send(ws, { t: 'error', message: 'This room has expired.' })
+      ws.close(ROOM_CLOSE.expired, 'room expired')
     }
   }
 
@@ -117,6 +122,11 @@ export class RoomDO extends DurableObject {
       return new Response('expected websocket', { status: 426 })
     }
 
+    // A room reached by its link before /create — or after expiry — must still
+    // know its own code, not show the room as "----".
+    const code = url.pathname.match(/\/ws\/([A-Z0-9]{4})$/i)?.[1]?.toUpperCase()
+    if (code && this.state.code === '----') this.state.code = code
+
     const pair = new WebSocketPair()
     this.ctx.acceptWebSocket(pair[1])
     return new Response(null, { status: 101, webSocket: pair[0] })
@@ -132,6 +142,8 @@ export class RoomDO extends DurableObject {
     } catch {
       return
     }
+    // `null` parses fine and `{}` has no type; neither may reach a handler.
+    if (!msg || typeof msg !== 'object' || typeof msg.t !== 'string') return
 
     // The clock probe must answer even before the socket has an identity.
     if (msg.t === 'ping') {
@@ -189,6 +201,11 @@ export class RoomDO extends DurableObject {
   private async onHello(ws: WebSocket, msg: Extract<ClientMessage, { t: 'hello' }>) {
     const name = cleanName(msg.name) || 'Player'
 
+    // A socket that already holds a seat is saying hello again, not joining:
+    // one socket must never be able to fill the room with repeated hellos.
+    const current = this.session(ws)
+    const seated = current ? this.state.players.find((p) => p.id === current.playerId) : undefined
+
     /*
      * Every view lists every player's id, and the host's, so an id proves
      * nothing. Resuming a seat — the host's included — takes the secret that
@@ -198,15 +215,23 @@ export class RoomDO extends DurableObject {
      */
     const expected = msg.playerId ? this.state.secrets[msg.playerId] : undefined
     const proven = Boolean(expected && typeof msg.secret === 'string' && msg.secret === expected)
-    const claimedId = proven ? msg.playerId : null
-    let player = claimedId ? this.state.players.find((p) => p.id === claimedId) : undefined
+    const claimedId = proven ? msg.playerId : seated ? seated.id : null
+    let player = seated ?? (claimedId ? this.state.players.find((p) => p.id === claimedId) : undefined)
 
     // A returning host reclaims the room even if their roster entry is gone.
     const isReturningHost = Boolean(claimedId && this.state.hostId === claimedId)
 
     if (!player) {
+      // Nobody has opened this room. Seating a guest here would conjure a
+      // phantom room out of a typo'd link, and mark the code as taken.
+      if (!msg.asHost && this.state.hostId === null && this.state.players.length === 0) {
+        this.send(ws, { t: 'error', message: 'That room isn’t open. Check the code with the host.' })
+        ws.close(ROOM_CLOSE.noRoom, 'no such room')
+        return
+      }
       if (!isReturningHost && this.state.players.filter((p) => p.claimed).length >= MAX_PLAYERS) {
         this.send(ws, { t: 'error', message: 'This room is full.' })
+        ws.close(ROOM_CLOSE.full, 'room full')
         return
       }
       player = {
@@ -219,9 +244,10 @@ export class RoomDO extends DurableObject {
       }
       this.state.players.push(player)
     } else {
+      // A resumed seat keeps its name. A phone that typed "Davey" and then
+      // claimed "Dave" used to rename the seat back on its next reconnect.
       player.connected = true
       player.claimed = true
-      if (name && name !== 'Player') player.name = name
     }
 
     if (this.state.hostId === null && msg.asHost) this.state.hostId = player.id
@@ -239,6 +265,11 @@ export class RoomDO extends DurableObject {
   private async onMessage(session: Session, msg: ClientMessage) {
     const isHost = this.state.hostId === session.playerId
     const s = this.state
+
+    // A seat the host removed keeps its socket until it closes; nothing it
+    // says may count. And guests get exactly the messages listed, no more.
+    if (!s.players.some((p) => p.id === session.playerId)) return
+    if (!isHost && !GUEST_MESSAGES.has(msg.t)) return
 
     switch (msg.t) {
       /* ---- host: room setup ---- */
@@ -273,6 +304,13 @@ export class RoomDO extends DurableObject {
           s.votes[target.id] = s.votes[mine.id]
           delete s.votes[mine.id]
         }
+        // The round's bookkeeping follows too, or a pending buzz would be
+        // judged against nobody and a lockout would be shed by claiming.
+        if (s.round) {
+          for (const buzz of s.round.buzzes) if (buzz.playerId === mine.id) buzz.playerId = target.id
+          s.round.lockedOut = s.round.lockedOut.map((id) => (id === mine.id ? target.id : id))
+          if (s.round.winnerId === mine.id) s.round.winnerId = target.id
+        }
 
         /*
          * The device now sits in the claimed seat. It used to keep pointing at
@@ -295,16 +333,34 @@ export class RoomDO extends DurableObject {
         s.players = s.players.filter((p) => p.id !== msg.playerId)
         delete s.votes[msg.playerId]
         delete s.secrets[msg.playerId]
+        // Removal must mean removed: the seat's sockets are told and closed,
+        // and the close code stops their client reconnecting as a new player.
+        for (const other of this.ctx.getWebSockets()) {
+          if (this.session(other)?.playerId !== msg.playerId) continue
+          this.send(other, { t: 'error', message: 'The host removed you from the room.' })
+          other.close(ROOM_CLOSE.removed, 'removed by host')
+        }
         break
       }
 
       /* ---- genre ---- */
       case 'nominateGenres': {
         if (!isHost) return
-        s.genreOptions = msg.genreIds
+        // Curated genres arrive by id; anything browsed — a decade, a language,
+        // a playlist — arrives whole, since the room cannot look it up.
+        const curated = (Array.isArray(msg.genreIds) ? msg.genreIds : [])
           .map((id) => GENRE_BY_ID.get(id))
           .filter((g): g is NonNullable<typeof g> => Boolean(g))
           .map(toOption)
+        const browsed = (Array.isArray(msg.options) ? msg.options : [])
+          .filter((o) => o && typeof o === 'object' && o.id && o.label)
+          .map((o) => ({
+            id: String(o.id).slice(0, 120),
+            label: String(o.label).slice(0, 60),
+            emoji: String(o.emoji ?? '🎵').slice(0, 8),
+          }))
+        const seen = new Set<string>()
+        s.genreOptions = [...curated, ...browsed].filter((o) => !seen.has(o.id) && seen.add(o.id)).slice(0, 4)
         s.votes = {}
         s.voteClosed = false
         s.chosenGenre = null
@@ -364,8 +420,10 @@ export class RoomDO extends DurableObject {
         break
       }
       case 'queueFailed': {
-        if (!isHost) return
-        s.error = msg.reason
+        // A build the host abandoned can finish late; it must not drag the
+        // room out of the lobby or off a newer choice.
+        if (!isHost || s.phase !== 'loading') return
+        s.error = String(msg.reason ?? 'Could not build the queue.').slice(0, 200)
         s.phase = 'genre'
         break
       }
@@ -419,6 +477,9 @@ export class RoomDO extends DurableObject {
         // this would end the clip early and shut everyone's buzzers.
         if (!isHost || !s.round) return
         const clip = s.round.clip
+        // Only a running clip can run out. The host's end report can cross a
+        // replay or extend on the wire; it must not kill the fresh cued clip.
+        if (clip.status !== 'playing') return
         clip.elapsedMs = clip.limitMs
         clip.since = Date.now()
         clip.status = 'ended'
@@ -426,6 +487,7 @@ export class RoomDO extends DurableObject {
       }
       case 'extend': {
         if (!isHost || !s.round || isLastRung(s.round.stage)) return
+        if (msg.from !== undefined && msg.from !== s.round.stage) return
         s.round.stage += 1
         s.round.take = 0
         s.round.clip = cuedClip(s.round.stage)
@@ -462,6 +524,15 @@ export class RoomDO extends DurableObject {
         if (round.lockedOut.includes(session.playerId)) return
         if (round.buzzes.some((b) => b.playerId === session.playerId && b.verdict === 'pending')) return
         if (round.clip.status !== 'playing') return
+        // The host's browser reports the end, and a backgrounded tab reports
+        // nothing. The server knows the limit too, so it closes the window
+        // itself rather than take a buzz on a clue that ran out.
+        if (elapsedNow(round.clip) >= round.clip.limitMs) {
+          round.clip.elapsedMs = round.clip.limitMs
+          round.clip.since = Date.now()
+          round.clip.status = 'ended'
+          break
+        }
 
         const atMs = elapsedNow(round.clip)
         this.freezeClip()
@@ -480,12 +551,15 @@ export class RoomDO extends DurableObject {
         break
       }
       case 'award': {
-        if (!isHost || !s.round) return
+        // One winner per song: a second tap before the screen catches up
+        // used to pay out twice.
+        if (!isHost || !s.round || s.phase !== 'round' || s.round.winnerId) return
         this.applyScore(msg.playerId, true)
         break
       }
       case 'dock': {
-        if (!isHost || !s.round) return
+        // A wrong guess locks the player out, so a second dock is a double-tap.
+        if (!isHost || !s.round || s.phase !== 'round' || s.round.lockedOut.includes(msg.playerId)) return
         this.applyScore(msg.playerId, false)
         break
       }
@@ -499,6 +573,7 @@ export class RoomDO extends DurableObject {
       }
       case 'next': {
         if (!isHost || !s.round) return
+        if (msg.index !== undefined && msg.index !== s.round.index) return
         const next = s.round.index + 1
         if (next >= Math.min(s.queue.length, s.roundCount)) {
           s.phase = 'finished'
@@ -543,6 +618,10 @@ export class RoomDO extends DurableObject {
         s.error = null
         break
       }
+      default:
+        // Nothing changed, so nothing to write or broadcast: an unknown type
+        // must not cost a storage put and a room-wide state push.
+        return
     }
 
     await this.save()

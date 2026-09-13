@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { AXES, DECADES, LANGUAGES, type AxisId } from '@/game/categories'
 import { ROUND_COUNTS } from '@/game/rules'
 import { GENRES } from '@/game/genres'
@@ -17,7 +17,8 @@ interface Props {
   /** Choosing four to put to the room is a multi-select with no Start row. */
   nominating?: boolean
   nominees?: string[]
-  onToggleNominee?: (id: string) => void
+  /** The whole option: a decade or playlist cannot be looked up by id later. */
+  onToggleNominee?: (option: GenreOption) => void
   roundCount: number
   onRoundCount: (count: number) => void
 }
@@ -75,14 +76,22 @@ export function CategoryPicker({
   const [artists, setArtists] = useState<ArtistHit[] | null>(null)
   const [playlists, setPlaylists] = useState<PlaylistHit[] | null>(null)
   const [more, setMore] = useState(false)
+  const [nextOffset, setNextOffset] = useState(0)
   const [refining, setRefining] = useState<'genre' | 'language' | null>(null)
+  /** The latest search wins; a slower earlier one must not land on top of it. */
+  const searchSeq = useRef(0)
 
   const loadPlaylists = useCallback(
     async (q: string, offset = 0) => {
+      const seq = ++searchSeq.current
       setBusy(true)
-      const page = await searchPlaylists(q, market, offset).catch(() => ({ items: [], total: 0 }))
+      const page = await searchPlaylists(q, market, offset).catch(() => ({ items: [], total: 0, next: offset }))
+      if (seq !== searchSeq.current) return
       setPlaylists((prev) => (offset === 0 ? page.items : [...(prev ?? []), ...page.items]))
-      setMore(offset + 12 < page.total)
+      // Paged by what Spotify handed over, not by what survived the thin-playlist
+      // filter — the two differ, and paging by the latter repeated cards.
+      setNextOffset(page.next)
+      setMore(page.next < page.total)
       setBusy(false)
     },
     [market],
@@ -123,7 +132,7 @@ export function CategoryPicker({
       label={option.label}
       note={note}
       picked={nominating ? nominees.includes(option.id) : pickedId === option.id}
-      onPick={() => (nominating ? onToggleNominee?.(option.id) : onPick(option))}
+      onPick={() => (nominating ? onToggleNominee?.(option) : onPick(option))}
       onGo={nominating ? undefined : onStart}
     />
   )
@@ -290,7 +299,7 @@ export function CategoryPicker({
                   picked={nominating ? nominees.includes(g.id) : undefined}
                   onPick={() =>
                     nominating
-                      ? onToggleNominee?.(g.id)
+                      ? onToggleNominee?.({ id: g.id, label: g.label, emoji: g.emoji })
                       : openSubject(
                           'genre',
                           { id: g.id, label: g.label, emoji: g.emoji },
@@ -386,7 +395,7 @@ export function CategoryPicker({
               type="button"
               className="btn btn--ghost"
               disabled={busy}
-              onClick={() => void loadPlaylists(level.query, playlists?.length ?? 0)}
+              onClick={() => void loadPlaylists(level.query, nextOffset)}
             >
               {busy ? 'Loading…' : 'Show more playlists'}
             </button>

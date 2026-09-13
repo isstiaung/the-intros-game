@@ -117,7 +117,14 @@ The countdown is timed against **real audio, not the play request**, and never
 runs backwards: our estimate of the server's clock can drift a few hundred
 milliseconds, so the clock also floors itself at the time since the state
 arrived. Without that floor a drift the wrong way froze the countdown at full
-until real time caught up — most of a three-second clue.
+until real time caught up — most of a three-second clue. The floor is stamped
+once per clip, not once per broadcast: a phone reconnecting mid-clue must not
+make everyone's countdown step backwards.
+
+The host's browser reports when a clip runs out, and a backgrounded tab reports
+nothing — animation frames stop, a timer still fires, so the host's own device
+goes quiet on a timer as well. The room also knows the limit and refuses a buzz
+on a clue that has run out, closing the window itself.
 
 ### When a clip is silent
 
@@ -206,6 +213,15 @@ squarely within its own terms.
   the host screen ends it immediately, which serves the borrowed-laptop case
   better than making every host log in again each session
 - `worker/index.ts` routes `/ws/<CODE>` to the room and hands everything else to Next
+- **Rooms exist only once opened.** A guest reaching a code nobody started is
+  turned away rather than seated in a phantom room, a socket saying hello twice
+  keeps its one seat, a player the host removes is disconnected and cannot come
+  back as that seat, and expiry clears memory as well as storage so a forgotten
+  tab cannot resurrect the room. Guests may send exactly five message types;
+  the room checks that once, before any handler
+- **Taps are idempotent where a double-tap would cost the room something**:
+  one winner per song, one dock per wrong guess, and Next and Give-them-more
+  carry the round they are leaving so a second tap cannot skip a song unheard
 
 ```
 worker/room.ts        the game: state machine, scoring, redaction, WS fan-out
