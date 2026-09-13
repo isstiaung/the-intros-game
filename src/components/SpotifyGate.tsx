@@ -61,6 +61,27 @@ export function SpotifyGate({ spotify }: Props) {
     )
   }
 
+  if (spotify.state === 'not-registered') {
+    return (
+      <div className="panel stack">
+        <p className="notice">
+          Spotify let <strong>{spotify.user?.name ?? 'this account'}</strong> log in but won&rsquo;t serve it:
+          {usingOwnClientId()
+            ? ' it isn’t the owner of the app you set up, and isn’t on that app’s user list.'
+            : ' this site’s Spotify app has a handful of seats and this account isn’t in one.'}
+        </p>
+        <div className="row" style={{ gap: '0.5rem' }}>
+          <Link className="btn btn--go" href="/setup">
+            {usingOwnClientId() ? 'Check your app' : 'Use your own app — two minutes'}
+          </Link>
+          <button type="button" className="btn btn--ghost" onClick={() => { logout(); location.reload() }}>
+            Use a different account
+          </button>
+        </div>
+      </div>
+    )
+  }
+
   if (spotify.state === 'no-premium') {
     return (
       <div className="panel stack">

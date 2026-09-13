@@ -5,6 +5,7 @@ import {
   getMe,
   getToken,
   isLinked,
+  NOT_REGISTERED,
   pausePlayback,
   playTrack,
   resume,
@@ -63,7 +64,7 @@ function loadSdk(): Promise<void> {
   return sdkPromise
 }
 
-export type PlayerState = 'idle' | 'connecting' | 'ready' | 'no-premium' | 'error'
+export type PlayerState = 'idle' | 'connecting' | 'ready' | 'no-premium' | 'not-registered' | 'error'
 
 /**
  * Every way a clip can end up silent. Each used to fail without a word while
@@ -173,6 +174,10 @@ export function useSpotify(enabled: boolean) {
     ;(async () => {
       const me = await getMe()
       if (cancelled) return
+      if (me === NOT_REGISTERED) {
+        setState('not-registered')
+        return
+      }
       if (!me) {
         setState('error')
         setError('Spotify session expired. Link it again.')

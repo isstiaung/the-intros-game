@@ -161,11 +161,21 @@ monthly active users** and commercial viability. A hobby party game does not
 qualify, and there is no route that makes it qualify.
 
 **`/setup` is how anyone gets past that.** A host points the app at their own
-Spotify app — three steps, no secret — and the allowlist becomes theirs rather
-than the deployment owner's, since everyone is the exempt owner of their own
-app. Their client ID lives in their browser and never reaches the server, and
-the redirect URI on the page is built from the current origin, so a fork shows
-its own.
+Spotify app and the allowlist becomes theirs rather than the deployment
+owner's, since everyone is the exempt owner of their own app. It is two taps
+here and one form there: the first button copies the redirect URI and opens
+Spotify's create-app form in a new tab; once the app exists the host pastes
+the address bar of its page back — the client ID is in the URL, so nobody
+hunts for a field — and the same button saves it and starts the Spotify login.
+The ID lives in their browser and never reaches the server, and the redirect
+URI is built from the current origin, so a fork shows its own.
+
+A host who logs in through the site's app without a seat is told so and sent
+to `/setup`. Spotify lets an unlisted account through the consent screen and
+only refuses the first API call, which used to read as an expired session.
+
+The page also offers a `/setup?client=…` link for the host's other devices; it
+fills the box rather than saving, so nothing switches app without a tap.
 
 Self-hosting is the other route: set `NEXT_PUBLIC_SPOTIFY_CLIENT_ID` and every
 host on that deployment is covered without touching `/setup`. A host's own ID
@@ -234,6 +244,26 @@ Metadata lives in `src/app/layout.tsx`, with `manifest.ts`, `robots.ts` and
 layouts and are disallowed in `robots.txt`: they are private and last one party.
 The landing page is the only indexable route and carries `WebApplication`
 JSON-LD. The manifest makes "Add to Home Screen" open the buzzer full-bleed.
+
+## Tests
+
+```bash
+npm test                          # unit: scoring, hint order, the clock, which tracks can play
+npx playwright install chromium   # once
+npm run test:e2e                  # the real Worker, driven over sockets and in Chromium
+```
+
+Unit tests need no server and finish in seconds.
+
+The end-to-end suite builds the same bundle Cloudflare deploys, runs it with its
+Durable Objects under `wrangler dev`, and plays games against it: the ladder and
+the clock, stopping and scoring, seats and their secrets, host-only actions, and
+every way a clip can go silent. Spotify's API and playback SDK are replaced by a
+stand-in each spec can make refuse, stall or stay silent on demand, so nothing
+needs a Spotify account or network access. The Worker's output is teed to
+`test-logs/worker.log`, which is how specs check what it logged.
+
+Set `E2E_SKIP_BUILD=1` to reuse the last build when only the specs changed.
 
 ## Licence
 

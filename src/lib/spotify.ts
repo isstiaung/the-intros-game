@@ -47,6 +47,16 @@ const CLIENT_ID_KEY = 'intros:spotify:clientId'
 /** Spotify client IDs are 32 hex characters; catch paste slips before Spotify does. */
 export const isClientId = (value: string) => /^[0-9a-f]{32}$/i.test(value.trim())
 
+/**
+ * Pulls a client ID out of whatever was pasted. The dashboard puts the ID in
+ * the app page's address (`developer.spotify.com/dashboard/<id>`), so copying
+ * the address bar is enough — nobody has to hunt for the field.
+ */
+export function findClientId(text: string): string | null {
+  const hit = text.match(/[0-9a-f]{32}/i)
+  return hit ? hit[0].toLowerCase() : null
+}
+
 /** Set from the server render, as the deployment's own default app. */
 export function setClientId(id: string) {
   if (id) runtimeClientId = id
@@ -294,9 +304,19 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T | null> 
   return (await res.json()) as T
 }
 
-export async function getMe(): Promise<SpotifyUser | null> {
-  const me = await call<{ id: string; display_name: string | null; product: string; country: string }>('/me')
-  if (!me) return null
+/** A development-mode app's answer to any account not on its allowlist. */
+export const NOT_REGISTERED = 'not-registered' as const
+
+export async function getMe(): Promise<SpotifyUser | typeof NOT_REGISTERED | null> {
+  const token = await getToken()
+  if (!token) return null
+  const res = await fetch(`${API}/me`, { headers: { authorization: `Bearer ${token}` } })
+  // The login itself goes through for an unlisted account; this is the first
+  // call that refuses. Naming it sends the host to /setup instead of round
+  // and round through "link again".
+  if (res.status === 403) return NOT_REGISTERED
+  if (!res.ok) return null
+  const me = (await res.json()) as { id: string; display_name: string | null; product: string; country: string }
   return {
     id: me.id,
     name: me.display_name ?? 'You',
@@ -337,7 +357,7 @@ const toTrack = (t: SpotifyTrack): Track => ({
  * tracks, marked unplayable, when a market is given), local files people
  * dragged into their playlists, and podcast episodes.
  */
-const playable = (t: SpotifyTrack | null | undefined): t is SpotifyTrack =>
+export const playable = (t: SpotifyTrack | null | undefined): t is SpotifyTrack =>
   Boolean(t?.id && t.uri?.startsWith('spotify:track:') && t.is_playable !== false && !t.is_local)
 
 const norm = (value: string) =>
