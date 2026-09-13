@@ -13,6 +13,8 @@ const IDLE_EVICT_MS = 6 * 60 * 60 * 1000
 
 interface RoomState {
   code: string
+  /** Set by /create, which only the room API reaches. Nobody is seated before it. */
+  opened: boolean
   mode: Mode
   phase: Phase
   hostId: string | null
@@ -37,6 +39,7 @@ interface Session {
 function freshState(code: string): RoomState {
   return {
     code,
+    opened: false,
     mode: 'one-phone',
     phase: 'lobby',
     hostId: null,
@@ -82,6 +85,8 @@ export class RoomDO extends DurableObject {
       this.state = (await ctx.storage.get<RoomState>('state')) ?? freshState('----')
       // Rooms saved before seats had secrets.
       this.state.secrets ??= {}
+      // Rooms saved before the opened flag: one with a host was plainly opened.
+      this.state.opened ??= this.state.hostId !== null
     })
   }
 
@@ -106,13 +111,15 @@ export class RoomDO extends DurableObject {
     const url = new URL(request.url)
 
     if (url.pathname.endsWith('/exists')) {
-      return Response.json({ exists: this.state.hostId !== null || this.state.players.length > 0 })
+      return Response.json({ exists: this.state.opened })
     }
 
     if (url.pathname.endsWith('/create')) {
+      // Only the room API calls this, after checking /exists, so a code is
+      // claimed exactly once until the room expires.
       const code = url.searchParams.get('code') ?? '----'
-      if (this.state.hostId === null && this.state.players.length === 0) {
-        this.state = freshState(code)
+      if (!this.state.opened) {
+        this.state = { ...freshState(code), opened: true }
         await this.save()
       }
       return Response.json({ code: this.state.code })
@@ -222,10 +229,12 @@ export class RoomDO extends DurableObject {
     const isReturningHost = Boolean(claimedId && this.state.hostId === claimedId)
 
     if (!player) {
-      // Nobody has opened this room. Seating a guest here would conjure a
-      // phantom room out of a typo'd link, and mark the code as taken.
-      if (!msg.asHost && this.state.hostId === null && this.state.players.length === 0) {
-        this.send(ws, { t: 'error', message: 'That room isn’t open. Check the code with the host.' })
+      // Nobody has opened this room. Seating anyone here — a host included —
+      // would let a typo'd link conjure a phantom room, and let a stranger
+      // squat a code by simply connecting to it and claiming the host's seat.
+      // Rooms are opened through the room API alone, which is rate limited.
+      if (!this.state.opened) {
+        this.send(ws, { t: 'error', message: 'That room isn’t open. Start one from the front page, or check the code with the host.' })
         ws.close(ROOM_CLOSE.noRoom, 'no such room')
         return
       }

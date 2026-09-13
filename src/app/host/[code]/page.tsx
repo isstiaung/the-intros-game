@@ -233,8 +233,18 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
   if (!view) {
     return (
       <main className="shell center stack" style={{ minHeight: '100dvh', justifyContent: 'center' }}>
-        <p className="eyebrow">{status === 'lost' ? 'Reconnecting…' : 'Opening the room…'}</p>
-        <p className="code-shout display">{roomCode}</p>
+        {roomError ? (
+          <>
+            <p className="notice">{roomError}</p>
+            <p className="code-shout display">{roomCode}</p>
+            <a className="btn btn--go" href="/">Back to the start</a>
+          </>
+        ) : (
+          <>
+            <p className="eyebrow">{status === 'lost' ? 'Reconnecting…' : 'Opening the room…'}</p>
+            <p className="code-shout display">{roomCode}</p>
+          </>
+        )}
       </main>
     )
   }

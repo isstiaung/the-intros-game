@@ -30,7 +30,12 @@ export async function until(check: () => boolean, what = 'condition', timeout = 
 }
 
 export async function createRoom(): Promise<string> {
-  const res = await fetch(`${BASE}/api/room`, { method: 'POST' })
+  // Opening rooms is budgeted per address, and the whole suite would blow
+  // thirty a minute from one. Each room is opened from its own made-up
+  // address; the Worker only ever sees this header from Cloudflare in
+  // production, where it cannot be spoofed.
+  const from = `10.${Math.floor(Math.random() * 256)}.${Math.floor(Math.random() * 256)}.${Math.floor(Math.random() * 256)}`
+  const res = await fetch(`${BASE}/api/room`, { method: 'POST', headers: { 'cf-connecting-ip': from } })
   if (!res.ok) throw new Error(`room creation failed with ${res.status}`)
   return ((await res.json()) as { code: string }).code
 }

@@ -213,12 +213,19 @@ squarely within its own terms.
   the host screen ends it immediately, which serves the borrowed-laptop case
   better than making every host log in again each session
 - `worker/index.ts` routes `/ws/<CODE>` to the room and hands everything else to Next
-- **Rooms exist only once opened.** A guest reaching a code nobody started is
-  turned away rather than seated in a phantom room, a socket saying hello twice
+- **Rooms exist only once opened through the room API**, which is the only
+  caller of the room's `/create`. Connecting to a code directly and claiming
+  the host's seat used to work, so a bot could squat codes; now anyone reaching
+  a code nobody opened is turned away, a socket saying hello twice
   keeps its one seat, a player the host removes is disconnected and cannot come
   back as that seat, and expiry clears memory as well as storage so a forgotten
   tab cannot resurrect the room. Guests may send exactly five message types;
   the room checks that once, before any handler
+- **Opening a room and looking a code up are budgeted per address** with
+  Workers rate-limit bindings, checked in `worker/index.ts` ahead of Next:
+  thirty rooms and sixty lookups a minute. A party never comes near either;
+  scanning the 810k codes for live rooms takes days per address, and the most
+  a bot can squat is thirty codes a minute for the six hours until they expire
 - **Taps are idempotent where a double-tap would cost the room something**:
   one winner per song, one dock per wrong guess, and Next and Give-them-more
   carry the round they are leaving so a second tap cannot skip a song unheard

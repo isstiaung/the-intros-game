@@ -47,11 +47,12 @@ export default function Landing() {
     remember()
     try {
       const res = await fetch('/api/room', { method: 'POST' })
+      if (res.status === 429) throw new Error('Too many rooms opened from this connection. Give it a minute.')
       if (!res.ok) throw new Error()
       const { code: fresh } = (await res.json()) as { code: string }
       router.push(`/host/${fresh}`)
-    } catch {
-      setError('Could not open a room. Try that again.')
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : 'Could not open a room. Try that again.')
       setBusy(null)
     }
   }
@@ -67,6 +68,11 @@ export default function Landing() {
     remember()
     try {
       const res = await fetch(`/api/room?code=${wanted}`)
+      if (res.status === 429) {
+        setError('Too many tries from this connection. Give it a minute.')
+        setBusy(null)
+        return
+      }
       const { exists } = (await res.json()) as { exists: boolean }
       if (!exists) {
         setError(`Room ${wanted} isn’t live.`)

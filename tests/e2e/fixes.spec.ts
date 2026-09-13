@@ -14,12 +14,35 @@ test.describe('seats that must not exist', () => {
     guest.close()
   })
 
-  test('a guest cannot conjure a room nobody opened', async () => {
+  test('nobody, host included, can conjure a room that was not opened through the API', async () => {
     // Local wrangler keeps rooms between runs, so the code must be one nobody has used.
     const code = Array.from({ length: 4 }, () => 'BCDFGHJKMNPQRTVWXYZ'[Math.floor(Math.random() * 19)]).join('')
     await expect(connect(code, { name: 'Lost' })).rejects.toThrow(/isn.t open/)
+    await expect(connect(code, { name: 'Squatter', asHost: true })).rejects.toThrow(/isn.t open/)
     const res = await fetch(`http://127.0.0.1:8799/api/room?code=${code}`)
     expect(await res.json()).toEqual({ exists: false })
+  })
+
+  test('opening rooms and looking codes up are budgeted per address', async () => {
+    test.setTimeout(60_000)
+    // Cloudflare stamps this header itself at the edge; locally the suite can
+    // set it, and a made-up address keeps the budget away from every other test.
+    const from = (ip: string) => ({ headers: { 'cf-connecting-ip': ip } })
+    const creates: number[] = []
+    for (let i = 0; i < 31; i++) {
+      creates.push((await fetch('http://127.0.0.1:8799/api/room', { method: 'POST', ...from('203.0.113.9') })).status)
+    }
+    expect(creates.slice(0, 30).every((s) => s === 200)).toBe(true)
+    expect(creates[30]).toBe(429)
+
+    const lookups: number[] = []
+    for (let i = 0; i < 61; i++) {
+      lookups.push((await fetch('http://127.0.0.1:8799/api/room?code=ZZZZ', from('203.0.113.10'))).status)
+    }
+    expect(lookups.filter((s) => s === 200)).toHaveLength(60)
+    expect(lookups[60]).toBe(429)
+    // The other address is unaffected.
+    expect((await fetch('http://127.0.0.1:8799/api/room?code=ZZZZ', from('203.0.113.11'))).status).toBe(200)
   })
 
   test('a removed player is gone for good, buzzer and all', async () => {
