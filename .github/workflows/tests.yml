@@ -1,0 +1,55 @@
+name: Tests
+
+# Runs on main rather than deploy-site: releases fast-forward deploy-site to a
+# commit main already carries, so its result is already on that commit.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      # Builds the bundle Cloudflare deploys and runs it under wrangler dev, with
+      # Spotify stubbed — no secrets or network access to Spotify needed.
+      - name: End-to-end tests
+        run: npm run test:e2e
+
+      - name: Keep the Worker log and traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-${{ github.run_attempt }}
+          path: |
+            test-logs/
+            test-results/
+          retention-days: 7
+          if-no-files-found: ignore

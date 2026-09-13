@@ -281,6 +281,9 @@ needs a Spotify account or network access. The Worker's output is teed to
 
 Set `E2E_SKIP_BUILD=1` to reuse the last build when only the specs changed.
 
+GitHub Actions runs all three — types, unit and end-to-end — on every push to
+main and every pull request (`.github/workflows/tests.yml`).
+
 ## Licence
 
 MIT. See `LICENSE`.
