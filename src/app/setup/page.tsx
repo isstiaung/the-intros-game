@@ -13,13 +13,31 @@ function Setup() {
   const [value, setValue] = useState('')
   const [own, setOwn] = useState(false)
   const [origin, setOrigin] = useState('')
-  const [copied, setCopied] = useState<'uri' | 'link' | null>(null)
+  const [copied, setCopied] = useState<string | null>(null)
   const [linking, setLinking] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const redirect = origin ? `${origin}/callback` : ''
   const saved = own ? getClientId() : null
   const handoff = saved && origin ? `${origin}/setup?client=${saved}` : ''
+
+  // Spotify's form, field by field, in its own order. Every value it wants is
+  // here to copy, so the host types nothing on their side but a paste.
+  const spotifyForm: { label: string; value: string; note?: string; required?: boolean }[] = [
+    { label: 'App name', value: 'The Intros Game', required: true },
+    {
+      label: 'App description',
+      value: 'Plays song intros for a party music quiz. Only I log in; the room just guesses.',
+      required: true,
+    },
+    { label: 'Website', value: origin, note: 'Optional. Fine to leave blank.' },
+    {
+      label: 'Redirect URIs',
+      value: redirect,
+      required: true,
+      note: 'Paste it, then press Add — the field has its own Add button, and Save ignores what isn’t added.',
+    },
+  ]
 
   useEffect(() => {
     // Both URLs have to match this deployment, so a fork gets its own.
@@ -31,7 +49,7 @@ function Setup() {
     setValue(handed ?? (usingOwnClientId() ? getClientId() : ''))
   }, [params])
 
-  const copy = async (text: string, what: 'uri' | 'link') => {
+  const copy = async (text: string, what: string) => {
     try {
       await navigator.clipboard.writeText(text)
       setCopied(what)
@@ -74,9 +92,8 @@ function Setup() {
       <section className="panel stack">
         <p className="eyebrow">1 · Create the app</p>
         <p>
-          This button copies the redirect address below and opens Spotify’s form in a new tab. Name the
-          app anything, paste the address into <strong>Redirect URIs</strong>, tick <strong>Web API</strong>{' '}
-          and <strong>Web Playback SDK</strong>, and save.
+          This button copies the redirect address and opens Spotify’s <strong>Create app</strong> form in a
+          new tab. The form is mirrored below in the same order, with everything it asks for ready to copy.
         </p>
         <a
           className="btn btn--gold btn--big"
@@ -84,24 +101,55 @@ function Setup() {
           href={CREATE_APP}
           target="_blank"
           rel="noreferrer"
-          onClick={() => { if (redirect) void copy(redirect, 'uri') }}
+          onClick={() => { if (redirect) void copy(redirect, 'Redirect URIs') }}
         >
-          {copied === 'uri' ? 'Copied — Spotify is open' : 'Copy address & open Spotify'}
+          {copied === 'Redirect URIs' ? 'Copied — Spotify is open' : 'Copy address & open Spotify'}
         </a>
-        <div className="row" style={{ gap: '0.5rem' }}>
-          <code
-            className="field grow"
-            style={{ display: 'block', overflowX: 'auto', whiteSpace: 'nowrap', padding: '0.8rem 1rem' }}
-          >
-            {redirect || '…'}
-          </code>
-          <button type="button" className="btn btn--ghost" onClick={() => { if (redirect) void copy(redirect, 'uri') }}>
-            Copy again
-          </button>
-        </div>
+
+        <ol className="stack" style={{ margin: 0, paddingLeft: '1.2rem', gap: '0.9rem' }}>
+          {spotifyForm.map((field) => (
+            <li key={field.label} className="stack" style={{ gap: '0.35rem' }}>
+              <span>
+                <strong>{field.label}</strong>
+                {field.required ? <span style={{ color: 'var(--shock)' }}> *</span> : ''}
+              </span>
+              <div className="row" style={{ gap: '0.5rem' }}>
+                <code
+                  className="field grow"
+                  style={{ display: 'block', overflowX: 'auto', whiteSpace: 'nowrap', padding: '0.7rem 0.9rem' }}
+                >
+                  {field.value || '…'}
+                </code>
+                <button
+                  type="button"
+                  className={`btn ${copied === field.label ? 'btn--go' : 'btn--ghost'}`}
+                  disabled={!field.value}
+                  onClick={() => void copy(field.value, field.label)}
+                >
+                  {copied === field.label ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+              {field.note && <span className="muted tiny">{field.note}</span>}
+            </li>
+          ))}
+          <li className="stack" style={{ gap: '0.35rem' }}>
+            <span><strong>Which API/SDKs are you planning to use?</strong></span>
+            <span className="muted tiny">
+              Tick <strong>Web API</strong> and <strong>Web Playback SDK</strong>. Leave the rest.
+            </span>
+          </li>
+          <li className="stack" style={{ gap: '0.35rem' }}>
+            <span><strong>Agree and save</strong></span>
+            <span className="muted tiny">
+              Tick <em>I understand and agree with Spotify’s Developer Terms of Service and Design Guidelines</em>,
+              then <strong>Save</strong>.
+            </span>
+          </li>
+        </ol>
+
         <p className="muted tiny">
-          The address must match character for character — same <code>https://</code>, no trailing slash.
-          If Spotify later says <em>INVALID_CLIENT: Invalid redirect URI</em>, this line is why.
+          The redirect address must match character for character — same <code>https://</code>, no trailing
+          slash. If Spotify later says <em>INVALID_CLIENT: Invalid redirect URI</em>, that line is why.
         </p>
       </section>
 

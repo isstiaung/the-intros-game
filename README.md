@@ -171,7 +171,12 @@ qualify, and there is no route that makes it qualify.
 Spotify app and the allowlist becomes theirs rather than the deployment
 owner's, since everyone is the exempt owner of their own app. It is two taps
 here and one form there: the first button copies the redirect URI and opens
-Spotify's create-app form in a new tab; once the app exists the host pastes
+Spotify's create-app form in a new tab, and the form is mirrored field by
+field in Spotify's own order — name, description, website, redirect URI,
+which SDKs to tick, the terms box — with a copy button beside every value, so
+the host types nothing but pastes (Spotify's form cannot be prefilled from a
+URL: its defaults are hard-coded in the page bundle, verified). Once the app
+exists the host pastes
 the address bar of its page back — the client ID is in the URL, so nobody
 hunts for a field — and the same button saves it and starts the Spotify login.
 The ID lives in their browser and never reaches the server, and the redirect
