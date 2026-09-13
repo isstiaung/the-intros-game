@@ -336,8 +336,8 @@ button { font: inherit; color: inherit; touch-action: manipulation; }
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 0.35rem;
-  padding: 1rem;
+  gap: 0.4rem;
+  padding: 1.15rem 1rem;
   border: none;
   background: none;
   color: inherit;
@@ -373,24 +373,25 @@ button { font: inherit; color: inherit; touch-action: manipulation; }
 .choice[data-picked='true'] { background: var(--volt); color: var(--ink); }
 .choice[data-won='true'] { background: var(--sun); color: var(--ink); }
 .choice__emoji { font-size: 1.7rem; line-height: 1; }
-/* One line each, so every card in a grid is the same height. A title that does
-   not fit glides sideways by transform inside this clipped box: no scroll
-   region, nothing for a vertical drag to catch on. */
-.choice__title { display: block; width: 100%; overflow: hidden; white-space: nowrap; }
+/* Two lines, always reserved, so every card in a grid is the same height.
+   Words stay whole — a word breaks only if it could not fit on a line by
+   itself — and anything past two lines trails off (the full name is the
+   button's tooltip). */
 .choice__label {
-  display: inline-block;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  width: 100%;
+  min-height: calc(2 * 1.15em);
+  line-height: 1.15;
   font-family: var(--font-display), Impact, sans-serif;
   font-size: 1.05rem;
   text-transform: uppercase;
-  white-space: nowrap;
-  overflow-wrap: normal;
-}
-.choice__title[data-glide='true'] .choice__label {
-  animation: glide var(--glide-time, 6s) ease-in-out infinite alternate;
-}
-@keyframes glide {
-  0%, 18% { transform: translateX(0); }
-  82%, 100% { transform: translateX(var(--glide, 0)); }
+  overflow-wrap: break-word;
+  word-break: normal;
+  hyphens: none;
 }
 .choice__tally {
   display: block;
@@ -524,9 +525,6 @@ button { font: inherit; color: inherit; touch-action: manipulation; }
   /* The spin carries meaning, so replace it with a static state rather than
      leaving a dead disc: the arc and label colour still say playing/paused. */
   .record__disc { animation: none; }
-  /* A gliding title would freeze at its far end; trail off instead. */
-  .choice__title { text-overflow: ellipsis; }
-  .choice__title[data-glide='true'] .choice__label { animation: none; display: inline; }
 }
 
 .sr-only {
@@ -565,7 +563,7 @@ button { font: inherit; color: inherit; touch-action: manipulation; }
 /* Names, song titles and playlist labels come from people and from Spotify, and
    any of them can be one unbroken string. Let those break rather than push the
    page sideways. */
-h1, h2, h3, p, .btn, .pill, .notice, .choice__label, .choice__tally, .reveal__title, .reveal__artist {
+h1, h2, h3, p, .btn, .pill, .notice, .choice__tally, .reveal__title, .reveal__artist {
   overflow-wrap: anywhere;
 }
 
