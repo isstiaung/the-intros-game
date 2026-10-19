@@ -32,6 +32,12 @@ test.describe('the clip clock', () => {
     expect(elapsedFrom(clip({ since: now }), estimateBehind, arrived, now)).toBe(700)
   })
 
+  test('holds at the top while the host waits for the first note', () => {
+    // The tap and the sound are a round trip and a buffer apart. Counting that
+    // gap ran the clue down in silence, then rewound it when the sound came.
+    expect(elapsedFrom(clip({ starting: true }), 1_002_000, 1_000_000, 1_002_000)).toBe(0)
+  })
+
   test('the arrival floor never exceeds the rung', () => {
     expect(elapsedFrom(clip(), 0, 0, 10_000)).toBe(3000)
   })

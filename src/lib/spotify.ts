@@ -176,17 +176,23 @@ export async function completeLogin(code: string): Promise<string> {
   const verifier = sessionStorage.getItem(VERIFIER)
   if (!verifier) throw new Error('Login session expired. Try again.')
 
-  const res = await fetch(TOKEN, {
-    method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      client_id: getClientId(),
-      grant_type: 'authorization_code',
-      code,
-      redirect_uri: redirectUri(),
-      code_verifier: verifier,
-    }),
-  })
+  let res: Response
+  try {
+    res = await fetch(TOKEN, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: getClientId(),
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: redirectUri(),
+        code_verifier: verifier,
+      }),
+    })
+  } catch {
+    // The browser's own "Failed to fetch" told the host nothing.
+    throw new Error('Couldn’t reach Spotify to finish linking. Check the connection and try again.')
+  }
   if (!res.ok) throw new Error('Spotify refused the login. Check the redirect URI.')
 
   const body = (await res.json()) as { access_token: string; refresh_token: string; expires_in: number }
@@ -242,8 +248,53 @@ export function logout() {
 
 export const isLinked = () => read() !== null
 
-/** A valid access token, refreshed if it is close to expiring. */
-export async function getToken(): Promise<string | null> {
+/**
+ * Why Spotify couldn't be used. Only 'expired' means the link is gone and the
+ * host has to log in again. 'unreachable' — no network, a 5xx, a rate limit
+ * that outlasted its retries — passes, and the link is kept for when it does.
+ * Both used to come back as null and read as an expired session, and the one
+ * button on offer wiped a perfectly good link.
+ */
+export class SpotifyError extends Error {
+  readonly kind: 'expired' | 'unreachable'
+  /** The HTTP status behind it; 0 when nothing came back at all. */
+  readonly status: number
+
+  constructor(kind: 'expired' | 'unreachable', status = 0) {
+    super(kind === 'expired' ? 'Spotify ended the session.' : 'Couldn’t reach Spotify.')
+    this.kind = kind
+    this.status = status
+  }
+}
+
+const expiryListeners = new Set<() => void>()
+
+/**
+ * Hears about a link Spotify has ended, wherever that was noticed — a search,
+ * a play, the SDK asking for a token — so the host is told straight away
+ * rather than by whatever fails next.
+ */
+export function onExpired(listener: () => void): () => void {
+  expiryListeners.add(listener)
+  return () => {
+    expiryListeners.delete(listener)
+  }
+}
+
+function expire() {
+  logout()
+  for (const listener of expiryListeners) listener()
+}
+
+/**
+ * A valid access token, refreshed if it is close to expiring. Null when there
+ * is no link or Spotify has ended it. Throws SpotifyError('unreachable') when a
+ * refresh was due and Spotify couldn't be reached: that link is still good.
+ *
+ * `rejected` is a token Spotify has just answered 401 to. Whatever its stated
+ * expiry it needs replacing, unless something else has replaced it already.
+ */
+export async function getToken(rejected?: string): Promise<string | null> {
   const auth = read()
   if (!auth) return null
 
@@ -252,7 +303,7 @@ export async function getToken(): Promise<string | null> {
     store({ ...auth, lastUsedAt: Date.now() })
   }
 
-  if (Date.now() < auth.expiresAt - 60_000) return auth.accessToken
+  if (auth.accessToken !== rejected && Date.now() < auth.expiresAt - 60_000) return auth.accessToken
 
   // One refresh at a time. Spotify rotates the refresh token, so five parallel
   // searches each refreshing at the hour mark left four holding a dead token —
@@ -264,6 +315,9 @@ export async function getToken(): Promise<string | null> {
 }
 
 let refreshing: Promise<string | null> | null = null
+
+/** How long a refused refresh waits for another tab's new tokens to land. */
+const HANDOVER_MS = 500
 
 async function refresh(auth: StoredAuth): Promise<string | null> {
   let res: Response
@@ -278,16 +332,32 @@ async function refresh(auth: StoredAuth): Promise<string | null> {
       }),
     })
   } catch {
-    // No network is not a dead link. Keep it and let the caller fail softly.
-    return null
-  }
-  if (!res.ok) {
-    // Only a refused token means the link is gone; a 5xx or a rate limit does not.
-    if (res.status === 400 || res.status === 401) logout()
-    return null
+    // No network is not a dead link. Keep it, and say which it was.
+    throw new SpotifyError('unreachable')
   }
 
-  const body = (await res.json()) as { access_token: string; refresh_token?: string; expires_in: number }
+  if (res.status === 400 || res.status === 401) {
+    /*
+     * Usually invalid_grant: this refresh token is spent. The lock above is per
+     * tab while the tokens are shared, so a second tab refreshing at the same
+     * moment can spend it first — and then the link is fine, and its new
+     * tokens are in storage or about to be. Take those rather than logging
+     * every tab out.
+     */
+    const rotated = await rotatedSince(auth)
+    if (rotated) return rotated.accessToken
+    expire()
+    return null
+  }
+  // A 5xx or a rate limit is Spotify having a moment, not the link ending.
+  if (!res.ok) throw new SpotifyError('unreachable', res.status)
+
+  let body: { access_token: string; refresh_token?: string; expires_in: number }
+  try {
+    body = await res.json()
+  } catch {
+    throw new SpotifyError('unreachable', res.status)
+  }
   const next: StoredAuth = {
     accessToken: body.access_token,
     // Spotify only sometimes rotates the refresh token.
@@ -300,43 +370,102 @@ async function refresh(auth: StoredAuth): Promise<string | null> {
   return next.accessToken
 }
 
+/**
+ * Tokens another tab has stored since `auth` was read, if any. Its answer from
+ * Spotify can arrive a moment after this tab's refusal, so an unchanged store
+ * gets one short wait before the link is called dead.
+ */
+async function rotatedSince(auth: StoredAuth): Promise<StoredAuth | null> {
+  for (let look = 0; look < 2; look++) {
+    if (look) await new Promise((r) => setTimeout(r, HANDOVER_MS))
+    const now = read()
+    if (now && now.refreshToken !== auth.refreshToken) return now
+  }
+  return null
+}
+
 /* ---------------- API ---------------- */
 
-async function call<T>(path: string, init: RequestInit = {}, attempt = 0): Promise<T | null> {
-  const token = await getToken()
-  if (!token) return null
-
-  const res = await fetch(`${API}${path}`, {
-    ...init,
-    headers: { ...init.headers, authorization: `Bearer ${token}` },
-  })
-
-  if (res.status === 429 && attempt < 3) {
-    // Spotify says how long to wait; oblige, within reason. A dev-mode app can
-    // be told to wait hours, and the room cannot sit on "Queueing up" for that.
-    const header = Number(res.headers.get('retry-after'))
-    const wait = Math.min(Number.isFinite(header) && header > 0 ? header : 1, 10)
-    await new Promise((r) => setTimeout(r, (wait + 1) * 1000))
-    return call<T>(path, init, attempt + 1)
+/**
+ * A Web API request with the host's token.
+ *
+ * An access token can die before its stated expiry, so a 401 gets a fresh
+ * token and one more go; a 401 straight after that means the link itself is
+ * gone. Resolves null for a link that is gone, and throws
+ * SpotifyError('unreachable') when Spotify couldn't be asked at all.
+ */
+async function authorised(path: string, init: RequestInit = {}): Promise<Response | null> {
+  let token = await getToken()
+  for (let retried = false; token; retried = true) {
+    let res: Response
+    try {
+      res = await fetch(`${API}${path}`, { ...init, headers: { ...init.headers, authorization: `Bearer ${token}` } })
+    } catch {
+      throw new SpotifyError('unreachable')
+    }
+    if (res.status !== 401) return res
+    if (retried) {
+      expire()
+      return null
+    }
+    token = await getToken(token)
   }
-  if (!res.ok) return null
-  if (res.status === 204) return {} as T
+  return null
+}
 
-  return (await res.json()) as T
+/** Spotify's Retry-After, in seconds, when it gave a usable one. */
+function retryAfter(res: Response): number | null {
+  const header = Number(res.headers.get('retry-after'))
+  return Number.isFinite(header) && header > 0 ? header : null
+}
+
+/**
+ * A catalogue call. Null when Spotify answered but had nothing usable, so a
+ * queue builder making twenty of these carries on past one bad answer. Throws
+ * a SpotifyError when the link is gone or Spotify couldn't be reached.
+ *
+ * `strict` also throws on a 5xx, or a rate limit that outlasts its retries:
+ * for a search, whose empty answer would otherwise read as "nothing by that
+ * name" when the truth was that nobody asked.
+ */
+async function call<T>(path: string, init: RequestInit = {}, strict = false): Promise<T | null> {
+  for (let attempt = 0; ; attempt++) {
+    const res = await authorised(path, init)
+    if (!res) throw new SpotifyError('expired')
+
+    if (res.status === 429 && attempt < 3) {
+      // Spotify says how long to wait; oblige, within reason. A dev-mode app can
+      // be told to wait hours, and the room cannot sit on "Queueing up" for that.
+      const wait = Math.min(retryAfter(res) ?? 1, 10)
+      await new Promise((r) => setTimeout(r, (wait + 1) * 1000))
+      continue
+    }
+    if (!res.ok) {
+      if (strict && (res.status === 429 || res.status >= 500)) throw new SpotifyError('unreachable', res.status)
+      return null
+    }
+    if (res.status === 204) return {} as T
+
+    return (await res.json()) as T
+  }
 }
 
 /** A development-mode app's answer to any account not on its allowlist. */
 export const NOT_REGISTERED = 'not-registered' as const
 
+/**
+ * Who is linked. Null when the link is gone. Throws a SpotifyError when Spotify
+ * couldn't say — no network, a 5xx, a rate limit — which is a reason to wait
+ * and ask again, not to link again.
+ */
 export async function getMe(): Promise<SpotifyUser | typeof NOT_REGISTERED | null> {
-  const token = await getToken()
-  if (!token) return null
-  const res = await fetch(`${API}/me`, { headers: { authorization: `Bearer ${token}` } })
+  const res = await authorised('/me')
+  if (!res) return null
   // The login itself goes through for an unlisted account; this is the first
   // call that refuses. Naming it sends the host to /setup instead of round
   // and round through "link again".
   if (res.status === 403) return NOT_REGISTERED
-  if (!res.ok) return null
+  if (!res.ok) throw new SpotifyError('unreachable', res.status)
   const me = (await res.json()) as { id: string; display_name: string | null; product: string; country: string }
   return {
     id: me.id,
@@ -381,28 +510,74 @@ const toTrack = (t: SpotifyTrack): Track => ({
 export const playable = (t: SpotifyTrack | null | undefined): t is SpotifyTrack =>
   Boolean(t?.id && t.uri?.startsWith('spotify:track:') && t.is_playable !== false && !t.is_local)
 
-const norm = (value: string) =>
-  value.toLowerCase().normalize('NFKD').replace(/[^a-z0-9 ]/g, '').replace(/\s+/g, ' ').trim()
+/**
+ * Folds case, accents and punctuation so two spellings of one song match.
+ * Letters of every script survive: keeping only a–z turned every Japanese,
+ * Cyrillic or Devanagari title into "", so distinct songs collapsed into one
+ * and a non-Latin act's credit matched anyone's. Only the accents that sit on
+ * Latin-style letters are dropped; a Devanagari vowel sign or a kana voicing
+ * mark is part of the word, and dropping it would merge different titles.
+ */
+export const norm = (value: string) =>
+  value
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/[^\p{L}\p{M}\p{N} ]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim()
 
-/** Reissue noise that clutters the reveal card. */
+/**
+ * Reissue noise that clutters the reveal card. It has to be set off from the
+ * title — " - " with spaces, or a bracket — because a bare hyphen belongs to
+ * the name: "-Mono" matched inside "Anti-Monotony" and left the card reading
+ * "Anti". The keyword must also end as a word, or "(Monolith)" would go too.
+ */
 const VERSION_SUFFIX =
-  /\s*[([-]\s*(\d{4}\s*)?(digital\s+)?(remaster(ed)?|mono|stereo|album version|single version|deluxe|expanded|anniversary|edition|bonus track)[^)\]]*[)\]]?\s*$/i
+  /(?:\s+[-–—]\s+|\s*[([]\s*)(\d{4}\s*)?(\d+(st|nd|rd|th)\s+)?(digital\s+)?(remaster(ed)?|mono|stereo|album version|single version|radio edit|single edit|radio version|deluxe|expanded|anniversary|edition|bonus track)\b[^)\]]*[)\]]?\s*$/i
 
-function clean(track: Track): Track {
-  let name = track.name
+/** A title without its reissue noise, which can come stacked: " - Mono (2011 Remaster)". */
+export function cleanTitle(name: string): string {
+  let out = name
   for (let i = 0; i < 3; i++) {
-    const next = name.replace(VERSION_SUFFIX, '').trim()
-    if (next === name || !next) break
-    name = next
+    const next = out.replace(VERSION_SUFFIX, '').trim()
+    if (next === out || !next) break
+    out = next
   }
-  return { ...track, name: name || track.name }
+  return out || name
 }
+
+const clean = (track: Track): Track => ({ ...track, name: cleanTitle(track.name) })
+
+/**
+ * Billing a title carries besides the song's own name: "(feat. …)", "[feat …]",
+ * " - feat …", "(with …)", and the '(From "…")' that film songs come with.
+ * Each keyword has to end as a word, so "(Without You)" is left alone.
+ */
+const CREDIT = String.raw`\s*(?:[([]\s*(?:(?:feat|ft|featuring|with)\b\.?|from\s+["“”'‘’])[^)\]]*[)\]]|\s+[-–—]\s+(?:feat|ft|featuring)\b\.?[^()[\]]*)`
+const CREDITS = new RegExp(CREDIT, 'gi')
+const TRAILING_CREDITS = new RegExp(`(?:${CREDIT})+$`, 'i')
+
+/** A title without the billing trailing off its end. */
+export const withoutCredits = (title: string) => title.replace(TRAILING_CREDITS, '').trim() || title
+
+/**
+ * The act credited first. Track.artist joins every credit with ", ", so an act
+ * with a comma in its name ("Tyler, The Creator") is cut short — but the same
+ * way every time, which is all a key or a per-act cap needs.
+ */
+const leadArtist = (artist: string) => artist.split(', ')[0]
 
 /**
  * The same song under two ids — the original cut and a compilation's — is one
- * answer, and one answer must not come up twice in a game.
+ * answer, and one answer must not come up twice in a game. Releases of one
+ * recording bill it differently: "(feat. …)" on one and not another, '(From
+ * "…")' on the soundtrack's copy, a duet partner credited on only one. So the
+ * key keeps the song's own name and the act credited first. It is only for
+ * spotting repeats; the title on the card is untouched.
  */
-const songKey = (t: Track) => `${norm(t.name)}|${norm(t.artist)}`
+export const songKey = (t: Pick<Track, 'name' | 'artist'>) =>
+  `${norm(t.name.replace(CREDITS, '')) || norm(t.name)}|${norm(leadArtist(t.artist))}`
 
 async function topTracksFor(artist: string, market: string): Promise<Track[]> {
   const found = await call<{ artists: { items: { id: string; name: string }[] } }>(
@@ -459,11 +634,12 @@ export async function buildQueue(genre: Genre, count: number, market: string): P
     const picked = shuffle(genre.tracks).slice(0, count + 6)
     const found = await mapLimit(picked, 5, (phrase) => trackByPhrase(phrase, market))
 
+    // By song rather than id: two phrases can land on one song under two ids.
     const seen = new Set<string>()
     const out: Track[] = []
     for (const track of found) {
-      if (!track || seen.has(track.id)) continue
-      seen.add(track.id)
+      if (!track || seen.has(songKey(track))) continue
+      seen.add(songKey(track))
       out.push(track)
     }
     return shuffle(out).slice(0, count)
@@ -500,10 +676,11 @@ export interface ArtistHit {
   followers: number
 }
 
+/** Throws a SpotifyError when the search couldn't happen, so that never reads as "no acts by that name". */
 export async function searchArtists(query: string, market: string): Promise<ArtistHit[]> {
   const found = await call<{
     artists: { items: { id: string; name: string; images?: { url: string }[]; followers?: { total?: number } }[] }
-  }>(`/search?${new URLSearchParams({ q: query, type: 'artist', limit: '12', market })}`)
+  }>(`/search?${new URLSearchParams({ q: query, type: 'artist', limit: '12', market })}`, {}, true)
 
   return (found?.artists?.items ?? [])
     .filter((a) => a?.id && a?.name)
@@ -566,10 +743,12 @@ export async function decadeQueue(from: number, to: number, count: number, marke
   for (const t of ranked) {
     if (out.length >= count) break
     if (seen.has(songKey(t))) continue
-    const n = used.get(t.artist) ?? 0
+    // Capped by the lead act: "Drake" and "Drake, Rihanna" are one act twice.
+    const act = norm(leadArtist(t.artist))
+    const n = used.get(act) ?? 0
     if (n >= perArtist) continue
     seen.add(songKey(t))
-    used.set(t.artist, n + 1)
+    used.set(act, n + 1)
     out.push(t)
   }
   return shuffle(out)
@@ -599,13 +778,14 @@ export interface PlaylistPage {
   next: number
 }
 
+/** Throws a SpotifyError when the search couldn't happen, as searchArtists does. */
 export async function searchPlaylists(query: string, market: string, offset = 0): Promise<PlaylistPage> {
   const found = await call<{
     playlists: {
       total?: number
       items: ({ id: string; name: string; owner?: { display_name?: string }; tracks?: { total?: number }; images?: { url: string }[] } | null)[]
     }
-  }>(`/search?${new URLSearchParams({ q: query, type: 'playlist', limit: '12', offset: String(offset), market })}`)
+  }>(`/search?${new URLSearchParams({ q: query, type: 'playlist', limit: '12', offset: String(offset), market })}`, {}, true)
 
   const raw = found?.playlists?.items ?? []
   const items = raw
@@ -651,10 +831,11 @@ export async function tracksFromPlaylist(playlistId: string, count: number, mark
   for (const track of shuffle(all)) {
     if (chosen.length >= count) break
     if (seen.has(songKey(track))) continue
-    const n = used.get(track.artist) ?? 0
+    const act = norm(leadArtist(track.artist))
+    const n = used.get(act) ?? 0
     if (n >= perArtist) continue
     seen.add(songKey(track))
-    used.set(track.artist, n + 1)
+    used.set(act, n + 1)
     chosen.push(track)
   }
   return chosen
@@ -677,19 +858,20 @@ export interface CommandResult {
  * and nothing anywhere knew, so the room showed a clip running in silence.
  */
 async function command(path: string, init: RequestInit = {}, attempt = 0): Promise<CommandResult> {
-  const token = await getToken()
-  if (!token) return { ok: false, status: 401, reason: 'NO_TOKEN' }
-
-  let res: Response
+  let res: Response | null
   try {
-    res = await fetch(`${API}${path}`, { ...init, headers: { ...init.headers, authorization: `Bearer ${token}` } })
+    res = await authorised(path, init)
   } catch {
+    // A token that couldn't be refreshed for want of a network is this too:
+    // it used to come back as a 401 and tell the host their session expired.
     return { ok: false, status: 0, reason: 'NETWORK' }
   }
+  if (!res) return { ok: false, status: 401, reason: 'NO_TOKEN' }
 
   if (res.status === 429 && attempt < 2) {
     // Waiting long mid-round is worse than failing visibly, so cap the pause.
-    const wait = Math.min(Number(res.headers.get('retry-after') ?? '1'), 3)
+    // A missing or unreadable header used to make that no pause at all.
+    const wait = Math.min(retryAfter(res) ?? 1, 3)
     await new Promise((r) => setTimeout(r, wait * 1000))
     return command(path, init, attempt + 1)
   }

@@ -64,6 +64,14 @@ interface ConnectOptions {
   secret?: string | null
 }
 
+const helloFrom = (options: ConnectOptions): ClientMessage => ({
+  t: 'hello',
+  playerId: options.playerId ?? null,
+  secret: options.secret ?? null,
+  name: options.name,
+  asHost: Boolean(options.asHost),
+})
+
 export function connect(code: string, options: ConnectOptions): Promise<Client> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(`${WS_BASE}/ws/${code}`)
@@ -81,15 +89,7 @@ export function connect(code: string, options: ConnectOptions): Promise<Client> 
       if (!settled) reject(new Error(`${options.name} never received the room`))
     }, 10_000)
 
-    ws.addEventListener('open', () =>
-      client.send({
-        t: 'hello',
-        playerId: options.playerId ?? null,
-        secret: options.secret ?? null,
-        name: options.name,
-        asHost: Boolean(options.asHost),
-      }),
-    )
+    ws.addEventListener('open', () => client.send(helloFrom(options)))
     const fail = (reason: string) => {
       if (settled) return
       settled = true
@@ -124,6 +124,40 @@ export function connect(code: string, options: ConnectOptions): Promise<Client> 
     })
   })
 }
+
+export interface Refusal {
+  message: string
+  code?: string
+  /** The close code that followed, which tells the client whether to come back. */
+  close: number
+}
+
+/** A hello the room turns down: the reason it gave, and how it closed the socket. */
+export function refused(code: string, options: ConnectOptions): Promise<Refusal> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`${WS_BASE}/ws/${code}`)
+    let error: Omit<Refusal, 'close'> | null = null
+    const timer = setTimeout(() => reject(new Error(`${options.name} was never turned away`)), 10_000)
+    ws.addEventListener('open', () => ws.send(JSON.stringify(helloFrom(options))))
+    ws.addEventListener('message', (event) => {
+      const message = JSON.parse(String(event.data)) as ServerMessage
+      if (message.t === 'error') error = { message: message.message, code: message.code }
+      if (message.t === 'state') {
+        clearTimeout(timer)
+        ws.close()
+        reject(new Error(`${options.name} was let in`))
+      }
+    })
+    ws.addEventListener('close', (event) => {
+      clearTimeout(timer)
+      if (error) resolve({ ...error, close: event.code })
+      else reject(new Error(`${options.name} was closed on without a reason`))
+    })
+  })
+}
+
+/** How many room states this client has been pushed, to show a message cost nobody a broadcast. */
+export const statesSeen = (client: Client) => client.frames.filter((f) => f.startsWith('{"t":"state"')).length
 
 /**
  * Waits until the room has handled everything this client sent. The room

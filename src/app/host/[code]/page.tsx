@@ -2,17 +2,18 @@
 
 import { use, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { GENRE_BY_ID } from '@/game/genres'
-import { LADDER, MAX_PLAYERS, MODES, MODE_COPY, NAME_MAX, isLastRung, pointsAtStage, winnerHeadline, type Mode } from '@/game/rules'
+import { LADDER, MAX_PLAYERS, MODES, MODE_COPY, NAME_MAX, cleanName, isLastRung, pointsAtStage, sameName, winnerHeadline, type Mode } from '@/game/rules'
 import { GenreCard } from '@/components/GenreCard'
 import { Ladder } from '@/components/Ladder'
 import { Record as RecordClock } from '@/components/Record'
 import { Reveal } from '@/components/Reveal'
 import type { GenreOption, Track } from '@/game/types'
 import { Scoreboard } from '@/components/Scoreboard'
-import { useClipClock } from '@/lib/useClip'
+import { Confetti } from '@/components/Confetti'
+import { useAnnouncer } from '@/components/Announcer'
 import { playbackIssue, useSpotify, useSpotifyPlayback, type PlaybackIssue } from '@/lib/useSpotify'
 import { AnswerHint } from '@/components/AnswerHint'
-import { artistQueue, buildQueue, decadeQueue, pausePlayback, playTrack, tracksFromPlaylist } from '@/lib/spotify'
+import { SpotifyError, artistQueue, buildQueue, decadeQueue, playTrack, tracksFromPlaylist } from '@/lib/spotify'
 import { CategoryPicker } from '@/components/CategoryPicker'
 import { SpotifyGate } from '@/components/SpotifyGate'
 import { readIdentity, useRoom } from '@/lib/useRoom'
@@ -49,9 +50,21 @@ function problemCopy(p: PlaybackIssue): { title: string; hint: string } {
       return { title: 'Spotify couldn’t load that song', hint: p.reason ?? 'Try again, or skip it.' }
     case 'autoplay-blocked':
       return { title: 'The browser blocked the sound', hint: 'Tap Try again — browsers only allow audio straight from a tap.' }
+    case 'stop-failed':
+      return { title: 'Couldn’t stop the song', hint: 'It may still be playing. Tap Stop it, or pause it in Spotify.' }
     default:
       return { title: 'Spotify dropped this device', hint: 'Reconnecting — this usually takes a second or two.' }
   }
+}
+
+/**
+ * The take a playback report is about, from the key the playback hook was
+ * given (`index:stage:take`), so the room can ignore one that crossed a replay
+ * or a new rung on the wire.
+ */
+function takeOf(key?: string): { index?: number; stage?: number; take?: number } {
+  const [index, stage, take] = (key ?? '').split(':').map(Number)
+  return Number.isInteger(index) && Number.isInteger(stage) && Number.isInteger(take) ? { index, stage, take } : {}
 }
 
 export default function HostPage({ params }: { params: Promise<{ code: string }> }) {
@@ -59,26 +72,72 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
   const roomCode = code.toUpperCase()
 
   const [name, setName] = useState('Host')
-  const [flash, setFlash] = useState(false)
+  /** Whether the name is one they gave, rather than the stand-in, so only theirs is remembered. */
+  const [named, setNamed] = useState(false)
+  /** Restarted on every buzz: two buzzes close together used to share one flash. */
+  const [flash, setFlash] = useState(0)
   const [nominees, setNominees] = useState<GenreOption[]>([])
   const [rosterName, setRosterName] = useState('')
+  const [rosterError, setRosterError] = useState<string | null>(null)
   const [listening, setListening] = useState(false)
   const [listenError, setListenError] = useState<string | null>(null)
   const [stopping, setStopping] = useState(false)
+  const [wiping, setWiping] = useState(false)
+  const { announce, region } = useAnnouncer()
 
-  useEffect(() => setName(readIdentity().name || 'Host'), [])
-
-  const onBuzz = useCallback(() => {
-    setFlash(true)
-    setTimeout(() => setFlash(false), 450)
+  useEffect(() => {
+    const given = readIdentity().name
+    setName(given || 'Host')
+    setNamed(Boolean(given))
   }, [])
 
-  const { view, status, error: roomError, send, serverNow } = useRoom({ code: roomCode, name, asHost: true, onBuzz })
-  const round = view?.round ?? null
-  const elapsed = useClipClock(round?.clip ?? null, serverNow)
+  const onBuzz = useCallback(
+    (who: string) => {
+      setFlash(Date.now())
+      announce(`${who} buzzed in.`)
+    },
+    [announce],
+  )
+  useEffect(() => {
+    if (!flash) return
+    const timer = setTimeout(() => setFlash((f) => (f === flash ? 0 : f)), 450)
+    return () => clearTimeout(timer)
+  }, [flash])
 
-  const handleEnded = useCallback(() => send({ t: 'clipEnded' }), [send])
-  const handleStarted = useCallback(() => send({ t: 'clipStarted' }), [send])
+  const {
+    view,
+    status,
+    error: rawRoomError,
+    errorCode,
+    send,
+    serverNow,
+  } = useRoom({
+    code: roomCode,
+    name,
+    asHost: true,
+    onBuzz,
+    rememberName: named,
+  })
+  // A host reaching their room from a browser without its key arrives as a
+  // stranger with the host's name, and the room turns the name away. Say what
+  // actually happened.
+  const roomError =
+    errorCode === 'name-taken'
+      ? 'This room is being hosted from another browser or device. Carry on there, or start a new room from the front page.'
+      : rawRoomError
+  const round = view?.round ?? null
+  /** The phase as it is now, for async work that outlives the render that began it. */
+  const phaseRef = useRef(view?.phase)
+  phaseRef.current = view?.phase
+  /*
+   * Taps sent while the socket is down are dropped — a "Got it" during a wifi
+   * blip awarded nothing and said nothing. The game controls go dead instead,
+   * under a banner, until the room can hear them again.
+   */
+  const offline = status !== 'live'
+
+  const handleEnded = useCallback((key?: string) => send({ t: 'clipEnded', ...takeOf(key) }), [send])
+  const handleStarted = useCallback((key?: string) => send({ t: 'clipStarted', ...takeOf(key) }), [send])
 
   // The host is the only device that makes a sound, so one Premium account
   // covers the whole room and players never sign into anything.
@@ -88,7 +147,9 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
   // trouble. Starting a clip now would run the countdown and open the buzzers
   // on silence, because nothing can play. (Unlinked, the clock still runs.)
   const waitingForDevice = spotify.linked && !spotify.deviceId
-  const spotifyBroken = waitingForDevice && spotify.state !== 'connecting' && spotify.state !== 'idle'
+  // Unreachable is a blip being retried, not a fault to fix: it reads as waiting.
+  const spotifyBroken =
+    waitingForDevice && spotify.state !== 'connecting' && spotify.state !== 'idle' && spotify.state !== 'unreachable'
   useSpotifyPlayback({
     deviceId: spotify.deviceId,
     track: view?.track ?? null,
@@ -101,6 +162,7 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
     onStarted: handleStarted,
     onProblem: spotify.raise,
     holdAudio: listening,
+    stop: spotify.stop,
   })
 
   // A new clue is a fresh attempt; an old failure notice would only mislead.
@@ -144,9 +206,9 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
   // Leaving the reveal must silence a song left playing for the room.
   useEffect(() => {
     if (view?.phase === 'reveal' || !listening) return
-    if (spotify.deviceId) void pausePlayback(spotify.deviceId)
+    void spotify.stop()
     setListening(false)
-  }, [view?.phase, listening, spotify.deviceId])
+  }, [view?.phase, listening, spotify.stop])
 
   const mode = view?.mode ?? 'one-phone'
   const copy = MODE_COPY[mode]
@@ -202,15 +264,28 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
           send({ t: 'setQueue', tracks })
         }
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         if (buildingRef.current !== key) return
-        send({ t: 'queueFailed', reason: 'Could not reach Spotify. Check your connection and try again.' })
+        send({
+          t: 'queueFailed',
+          reason:
+            err instanceof SpotifyError && err.kind === 'expired'
+              ? 'Your Spotify link has ended. Link Spotify again, then pick the music.'
+              : 'Could not reach Spotify. Check your connection and try again.',
+        })
       })
   }, [view?.phase, view?.chosenGenre, spotify.user?.country, send])
 
   // Nominations belong to one trip through the genre phase, not the whole night.
   useEffect(() => {
     if (view?.phase === 'lobby') setNominees([])
+  }, [view?.phase])
+
+  // A menu or a confirm left open must not outlive the screen it was about: the
+  // Stop menu used to sit over the final scores after the last Next song.
+  useEffect(() => {
+    setStopping(false)
+    setWiping(false)
   }, [view?.phase])
 
   const picked = view?.chosenGenre?.id ?? null
@@ -225,6 +300,28 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
           : [...current, option],
     )
   }
+
+  /*
+   * How the room plays, switchable at any point without losing scores or
+   * players: in the lobby, and beside the scores once the game is going. It
+   * used to exist only in the lobby, and the only way back there wiped scores.
+   */
+  const modeSwitch = (
+    <div className="modes" role="group" aria-label="How you’re playing">
+      {MODES.map((m) => (
+        <button
+          key={m}
+          type="button"
+          className="mode"
+          data-on={mode === m}
+          aria-pressed={mode === m}
+          onClick={() => send({ t: 'setMode', mode: m })}
+        >
+          {MODE_COPY[m].name}
+        </button>
+      ))}
+    </div>
+  )
 
   const guests = players.filter((p) => p.id !== view?.hostId)
   // The host does not vote, and neither do empty roster seats or phones that left.
@@ -249,9 +346,29 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
     )
   }
 
+  const stopFailedNotice = spotify.problem && (
+    <div className="notice stack" role="alert" style={{ gap: '0.5rem' }}>
+      <strong>{problemCopy(spotify.problem).title}</strong>
+      <span className="tiny">{problemCopy(spotify.problem).hint}</span>
+      <div className="row" style={{ gap: '0.4rem' }}>
+        <button
+          type="button"
+          className="btn btn--hot"
+          style={{ padding: '0.35rem 0.9rem', fontSize: '0.75rem' }}
+          onClick={async () => {
+            if (await spotify.stop()) spotify.clearProblem()
+          }}
+        >
+          Stop it
+        </button>
+      </div>
+    </div>
+  )
+
   return (
     <main className="shell stack">
-      <div className="flash" data-on={flash} />
+      {flash > 0 && <div key={flash} className="flash" data-on="true" />}
+      {region}
 
       <header className="spread">
         <div className="stack" style={{ gap: '0.2rem' }}>
@@ -267,7 +384,7 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
           {(view.phase === 'round' || view.phase === 'reveal') && (
             <>
               {view.chosenGenre && (
-                <span className="pill">
+                <span className="pill pill--label" title={view.chosenGenre.label}>
                   {view.chosenGenre.emoji} {view.chosenGenre.label}
                 </span>
               )}
@@ -291,12 +408,25 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
 
       <SpotifyGate spotify={spotify} />
 
+      {/* A song that wouldn't stop matters on any screen, not just mid-round. */}
+      {spotify.problem?.kind === 'stop-failed' && view.phase !== 'round' && stopFailedNotice}
+
+      {offline && (
+        <p className="notice" role="alert">
+          {status === 'closed'
+            ? (roomError ?? 'This room has closed.')
+            : 'Reconnecting to the room — taps won’t count until you’re back.'}
+        </p>
+      )}
+
+      {/* Every game control sits in here, so a dropped socket can't swallow a tap. */}
+      <fieldset className="stack bare" disabled={offline}>
       {/*
         Stopping mid-party is destructive and easy to hit by accident, so it
         lives away from the game controls and asks what kind of stop you mean.
       */}
       {stopping && (
-        <section className="panel stack">
+        <section className="panel stack enter">
           <p className="eyebrow">Stop the game</p>
           <div className="row">
             <button
@@ -332,20 +462,14 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
       )}
 
       {view.error && <p className="notice">{view.error}</p>}
-      {roomError && <p className="notice">{roomError}</p>}
+      {roomError && status !== 'closed' && <p className="notice">{roomError}</p>}
 
       {/* ---------------- lobby ---------------- */}
       {view.phase === 'lobby' && (
         <>
-          <section className="panel stack">
+          <section className="panel stack enter">
             <p className="eyebrow">How are you playing?</p>
-            <div className="modes">
-              {MODES.map((m) => (
-                <button key={m} type="button" className="mode" data-on={mode === m} onClick={() => send({ t: 'setMode', mode: m })}>
-                  {MODE_COPY[m].name}
-                </button>
-              ))}
-            </div>
+            {modeSwitch}
             <p className="muted tiny">{copy.blurb}</p>
           </section>
 
@@ -358,12 +482,12 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
               {guests.length > 0 && (
                 <div className="row" style={{ justifyContent: 'center' }}>
                   {guests.map((p) => (
-                    <span key={p.id} className="pill row" style={{ gap: '0.4rem', opacity: p.connected ? 1 : 0.55 }}>
+                    // Keyed by seat, so each arrival pops in once as they join.
+                    <span key={p.id} className="pill row slam" style={{ gap: '0.4rem', opacity: p.connected ? 1 : 0.55 }}>
                       {p.name}
                       <button
                         type="button"
-                        className="btn btn--ghost"
-                        style={{ padding: '0.1rem 0.5rem', fontSize: '0.65rem' }}
+                        className="btn btn--ghost pill__x"
                         aria-label={`Remove ${p.name}`}
                         onClick={() => send({ t: 'removePlayer', playerId: p.id })}
                       >
@@ -382,13 +506,21 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
                 style={{ gap: '0.5rem' }}
                 onSubmit={(e) => {
                   e.preventDefault()
-                  if (!rosterName.trim()) return
+                  const clean = cleanName(rosterName)
+                  if (!clean) return
+                  // The room turns a repeated name away without a word; say so here instead.
+                  if (players.some((p) => sameName(p.name, clean))) {
+                    setRosterError(`${clean} is already on the list.`)
+                    return
+                  }
+                  setRosterError(null)
                   send({ t: 'addRoster', name: rosterName })
                   setRosterName('')
                 }}
               >
                 <input
                   className="field grow"
+                  aria-label="A player’s name"
                   value={rosterName}
                   onChange={(e) => setRosterName(e.target.value)}
                   placeholder={players.length >= MAX_PLAYERS ? `That’s the lot — ${MAX_PLAYERS} is the limit` : 'Add a name'}
@@ -397,6 +529,11 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
                 />
                 <button className="btn btn--go" type="submit" disabled={players.length >= MAX_PLAYERS}>Add</button>
               </form>
+              {rosterError && (
+                <p className="muted tiny" role="alert">
+                  {rosterError}
+                </p>
+              )}
               <Scoreboard
                 players={players}
                 round={null}
@@ -406,20 +543,27 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
             </section>
           )}
 
+          {/* The host is always on the board, so "nobody yet" means no guests. Starting alone still works — people can join or be added later. */}
+          {guests.length === 0 && (
+            <p className="muted tiny center">
+              {copy.needsPhones
+                ? 'Nobody’s joined yet. You can start anyway — phones can join mid-game.'
+                : 'Nobody added yet. Add names before you start; there’s no adding them mid-game.'}
+            </p>
+          )}
           <button
             type="button"
             className="btn btn--hot btn--big btn--wide"
-            disabled={players.length === 0}
             onClick={() => send({ t: 'nominateGenres', genreIds: [] })}
           >
-            {players.length === 0 ? 'Add someone first' : 'Pick the music'}
+            Pick the music
           </button>
         </>
       )}
 
       {/* ---------------- genre ---------------- */}
       {view.phase === 'genre' && (
-        <section className="panel stack">
+        <section className="panel stack enter">
           {mode === 'one-phone' || view.genreOptions.length === 0 ? (
             <>
               <CategoryPicker
@@ -487,7 +631,11 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
 
       {/* ---------------- loading ---------------- */}
       {view.phase === 'loading' && (
-        <section className="panel center stack">
+        <section className="panel center stack enter" style={{ alignItems: 'center' }}>
+          {/* Building the queue takes seconds; a still page there read as a hang. */}
+          <div className="record record--mini" data-state="playing" aria-hidden="true">
+            <div className="record__disc" />
+          </div>
           <p className="eyebrow">Queueing up</p>
           <p className="display" style={{ fontSize: '1.6rem' }}>
             {view.chosenGenre?.emoji} {view.chosenGenre?.label}
@@ -498,32 +646,54 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
 
       {/* ---------------- round ---------------- */}
       {view.phase === 'round' && round && (
-        <section className="stack">
-          <div className="panel row" style={{ justifyContent: 'center', gap: '2rem' }}>
-            <RecordClock clip={round.clip} elapsed={elapsed} round={round.index} totalRounds={view.totalRounds} size={300} />
+        <section key={`round-${round.index}`} className="stack enter">
+          <div className="panel row round-panel" style={{ justifyContent: 'center', gap: '2rem' }}>
+            <RecordClock clip={round.clip} serverNow={serverNow} round={round.index} totalRounds={view.totalRounds} size={300} />
 
-            <div className="stack grow" style={{ minWidth: '260px' }}>
+            {/*
+              A fixed basis, not the content's width: with `auto`, a long title
+              in the hint decided whether this column fit beside the record, so
+              the whole panel rearranged itself song by song.
+            */}
+            <div className="stack" style={{ flex: '1 1 320px', minWidth: 0 }}>
               <div className="stack" style={{ gap: '0.4rem' }}>
                 <p className="eyebrow">Worth right now</p>
-                <p className="display" style={{ fontSize: '2.4rem', color: 'var(--sun)' }}>{pointsAtStage(round.stage)}</p>
+                {/* Keyed on the rung: the prize dropping is news, so it lands with a thump. */}
+                <p key={round.stage} className="display pop" style={{ fontSize: '2.4rem', color: 'var(--sun)' }}>
+                  {pointsAtStage(round.stage)}
+                </p>
                 <Ladder stage={round.stage} onJump={(stage) => send({ t: 'setStage', stage })} />
               </div>
 
               <div className="row">
                 <button
                   type="button"
-                  className="btn btn--go btn--big"
-                  onClick={() => {
+                  className="btn btn--go btn--big btn--play"
+                  onClick={(e) => {
+                    // Play and Pause share this button, so a double-click
+                    // that outran the round trip played and then paused at
+                    // once. The browser numbers the clicks of a double-click;
+                    // only the first counts. A deliberate second tap, however
+                    // quick, is a click of its own and still goes through.
+                    if (e.detail > 1) return
                     if (canPlay) {
                       // Inside the click, so the browser will allow the sound.
                       spotify.activate()
                       spotify.clearProblem()
                     }
-                    send({ t: canPlay ? 'play' : 'pause' })
+                    send(canPlay ? { t: 'play', awaitSound: Boolean(spotify.deviceId) } : { t: 'pause' })
                   }}
                   disabled={round.clip.status === 'ended' || (Boolean(canPlay) && waitingForDevice)}
                 >
-                  {canPlay && spotifyBroken ? 'Fix Spotify first' : canPlay && waitingForDevice ? 'Waiting for Spotify…' : canPlay ? '▶ Play' : '❚❚ Pause'}
+                  {round.clip.status === 'ended'
+                    ? 'Time’s up'
+                    : canPlay && spotifyBroken
+                      ? 'Fix Spotify first'
+                      : canPlay && waitingForDevice
+                        ? 'Waiting for Spotify…'
+                        : canPlay
+                          ? '▶ Play'
+                          : '❚❚ Pause'}
                 </button>
                 <button
                   type="button"
@@ -546,7 +716,8 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
                 </button>
               </div>
 
-              {spotify.problem && (
+              {spotify.problem?.kind === 'stop-failed' && stopFailedNotice}
+              {spotify.problem && spotify.problem.kind !== 'stop-failed' && (
                 <div className="notice stack" role="alert" style={{ gap: '0.5rem' }}>
                   <strong>{problemCopy(spotify.problem).title}</strong>
                   <span className="tiny">{problemCopy(spotify.problem).hint}</span>
@@ -562,7 +733,7 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
                         spotify.activate()
                         spotify.clearProblem()
                         send({ t: 'replay' })
-                        send({ t: 'play' })
+                        send({ t: 'play', awaitSound: true })
                       }}
                     >
                       {waitingForDevice ? 'Waiting for Spotify…' : 'Try again'}
@@ -572,7 +743,7 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
                       className="btn btn--ghost"
                       style={{ padding: '0.35rem 0.9rem', fontSize: '0.75rem' }}
                       onClick={() => {
-                        if (spotify.deviceId) void pausePlayback(spotify.deviceId)
+                        void spotify.stop()
                         spotify.clearProblem()
                         send({ t: 'next', index: round.index })
                       }}
@@ -619,13 +790,17 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
           )}
 
           <div className="panel stack">
-            <p className="eyebrow">Scores</p>
+            <div className="spread">
+              <p className="eyebrow">Scores</p>
+              <div className="modes--compact">{modeSwitch}</div>
+            </div>
             <Scoreboard
               players={players}
               round={round}
               hostId={view.hostId}
               onAward={mode === 'one-phone' ? (id) => send({ t: 'award', playerId: id }) : undefined}
               onDock={mode === 'one-phone' ? (id) => send({ t: 'dock', playerId: id }) : undefined}
+              disabled={offline}
             />
           </div>
         </section>
@@ -633,7 +808,7 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
 
       {/* ---------------- reveal ---------------- */}
       {view.phase === 'reveal' && view.revealed && (
-        <section className="stack">
+        <section key={`reveal-${round?.index ?? 0}`} className="stack enter">
           <div className="panel stack">
             <Reveal
               track={view.revealed}
@@ -652,7 +827,7 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
                     if (!device || !uri) return
                     setListenError(null)
                     if (listening) {
-                      await pausePlayback(device)
+                      await spotify.stop()
                       setListening(false)
                       return
                     }
@@ -661,6 +836,13 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
                     spotify.activate()
                     setListening(true)
                     const result = await playTrack(device, uri, 0)
+                    // The host can move on while the request is out (a slow
+                    // or retried one takes seconds). The song must not then
+                    // start under the next round.
+                    if (result.ok && phaseRef.current !== 'reveal') {
+                      void spotify.stop()
+                      return
+                    }
                     if (!result.ok) {
                       setListening(false)
                       setListenError(
@@ -679,7 +861,10 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
             Next song
           </button>
           <div className="panel stack">
-            <p className="eyebrow">Scores</p>
+            <div className="spread">
+              <p className="eyebrow">Scores</p>
+              <div className="modes--compact">{modeSwitch}</div>
+            </div>
             <Scoreboard players={players} round={null} hostId={view.hostId} />
           </div>
         </section>
@@ -687,22 +872,40 @@ export default function HostPage({ params }: { params: Promise<{ code: string }>
 
       {/* ---------------- finished ---------------- */}
       {view.phase === 'finished' && (
-        <section className="panel stack center">
+        <section className="panel stack center enter" style={{ position: 'relative' }}>
+          <Confetti />
           <p className="eyebrow">That’s the lot</p>
-          <h2 className="display" style={{ fontSize: 'clamp(2rem,7vw,3.4rem)', color: 'var(--sun)' }}>
+          <h2 className="display slam" style={{ fontSize: 'clamp(2rem,7vw,3.4rem)', color: 'var(--sun)' }}>
             {winnerHeadline(players)}
           </h2>
           <Scoreboard players={players} round={null} hostId={view.hostId} />
-          <div className="row" style={{ justifyContent: 'center' }}>
-            <button type="button" className="btn btn--go btn--big" onClick={() => send({ t: 'backToGenre' })}>
-              Another round, same scores
-            </button>
-            <button type="button" className="btn btn--ghost" onClick={() => send({ t: 'restart' })}>
-              Start over
-            </button>
-          </div>
+          {wiping ? (
+            // Wiping the night's scores is one tap from the main button, so it
+            // asks first, the same as the Stop menu does.
+            <div className="stack enter" style={{ alignItems: 'center' }}>
+              <p className="muted">Wipe everyone’s scores and start the night over?</p>
+              <div className="row" style={{ justifyContent: 'center' }}>
+                <button type="button" className="btn btn--hot" onClick={() => send({ t: 'restart' })}>
+                  Yes, wipe them
+                </button>
+                <button type="button" className="btn btn--ghost" onClick={() => setWiping(false)}>
+                  Keep the scores
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="row" style={{ justifyContent: 'center' }}>
+              <button type="button" className="btn btn--go btn--big" onClick={() => send({ t: 'backToGenre' })}>
+                Another round, same scores
+              </button>
+              <button type="button" className="btn btn--ghost" onClick={() => setWiping(true)}>
+                Start over
+              </button>
+            </div>
+          )}
         </section>
       )}
+      </fieldset>
     </main>
   )
 }

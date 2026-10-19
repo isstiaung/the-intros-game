@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import {
-  LADDER, MAX_ROUNDS, NAME_MAX, clampRounds, cleanName, isLastRung, makeRoomCode, normaliseCode, pointsAtStage,
-  winnerHeadline, winners,
+  LADDER, MAX_ROUNDS, NAME_MAX, clampRounds, cleanName, defaultName, isLastRung, makeRoomCode, normaliseCode,
+  pointsAtStage, sameName, winnerHeadline, winners,
 } from '@/game/rules'
 
 test.describe('the ladder', () => {
@@ -47,6 +47,19 @@ test.describe('room codes and names', () => {
   test('tidy names and cap their length', () => {
     expect(cleanName('  Tarun   Rao  ')).toBe('Tarun Rao')
     expect(cleanName('x'.repeat(40))).toHaveLength(NAME_MAX)
+  })
+
+  test('are the same whatever the case, or however an accent was typed', () => {
+    expect(sameName('Dave', 'dAVE')).toBe(true)
+    expect(sameName('Zoé', 'zoé')).toBe(true)
+    expect(sameName('Dave', 'Davey')).toBe(false)
+    expect(sameName('Zoe', 'Zoé')).toBe(false)
+  })
+
+  test('number the nameless, so a second one is not a duplicate of the first', () => {
+    expect(defaultName([])).toBe('Player')
+    expect(defaultName(['Host', 'player'])).toBe('Player 2')
+    expect(defaultName(['Player', 'Player 3', 'Player 2'])).toBe('Player 4')
   })
 })
 

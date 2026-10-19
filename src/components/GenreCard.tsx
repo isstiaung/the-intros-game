@@ -27,11 +27,16 @@ export function GenreCard({ emoji, label, note, picked, won, onPick, onGo }: Pro
   const ready = Boolean(picked && onGo)
 
   return (
-    <div className="choice" data-picked={picked} data-won={won} data-ready={ready}>
+    <div className={`choice${won ? ' slam' : ''}`} data-picked={picked} data-won={won}>
       <button type="button" className="choice__face" onClick={onPick} aria-pressed={picked} title={label}>
         <span className="choice__emoji">{emoji}</span>
         <span className="choice__label">{label}</span>
-        {note && <span className="choice__tally">{note}</span>}
+        {/* Keyed on the text, so each new vote lands visibly instead of the number just changing. */}
+        {note && (
+          <span key={note} className="choice__tally pop">
+            {note}
+          </span>
+        )}
       </button>
 
       {ready && (

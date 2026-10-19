@@ -55,16 +55,56 @@ test.describe('the clock', () => {
   test('re-stamps to the moment audio actually starts', async () => {
     const host = await connect(await createRoom(), { name: 'Host', asHost: true })
     await startRound(host)
-    host.send({ t: 'play' })
+    host.send({ t: 'play', awaitSound: true })
     await until(() => host.view.round?.clip.status === 'playing', 'play')
     const stamped = host.view.round!.clip.since
+    expect(host.view.round!.clip.starting).toBe(true)
 
     await new Promise((r) => setTimeout(r, 800))
     host.send({ t: 'clipStarted' })
     await until(() => host.view.round!.clip.since !== stamped, 'the re-stamp')
     expect(host.view.round!.clip.since - stamped).toBeGreaterThan(300)
     expect(host.view.round!.clip.elapsedMs).toBe(0)
+    expect(host.view.round!.clip.starting).toBeUndefined()
+
+    // A repeated report, as after a dropped socket, must not rewind a running clock.
+    const running = host.view.round!.clip.since
+    await new Promise((r) => setTimeout(r, 300))
+    host.send({ t: 'clipStarted' })
+    await sync(host)
+    expect(host.view.round!.clip.since).toBe(running)
     host.close()
+  })
+
+  test('holds the clock and the buzzers until the first note', async () => {
+    const code = await createRoom()
+    const host = await connect(code, { name: 'Host', asHost: true })
+    const guest = await connect(code, { name: 'Guest' })
+    host.send({ t: 'setMode', mode: 'buzzers' })
+    await startRound(host)
+    host.send({ t: 'play', awaitSound: true })
+    await until(() => guest.view.round?.clip.status === 'playing', 'play')
+
+    // Silence, however long, spends none of the clue and opens no buzzer.
+    await new Promise((r) => setTimeout(r, 400))
+    guest.send({ t: 'buzz' })
+    await sync(guest)
+    expect(host.view.round!.buzzes).toEqual([])
+
+    // A pause before any sound banks nothing.
+    host.send({ t: 'pause' })
+    await until(() => host.view.round?.clip.status === 'paused', 'pause')
+    expect(host.view.round!.clip.elapsedMs).toBe(0)
+    expect(host.view.round!.clip.starting).toBeUndefined()
+
+    host.send({ t: 'play', awaitSound: true })
+    await until(() => host.view.round?.clip.status === 'playing', 'play again')
+    host.send({ t: 'clipStarted' })
+    await until(() => host.view.round?.clip.starting === undefined, 'the first note')
+    guest.send({ t: 'buzz' })
+    await until(() => host.view.round!.buzzes.length === 1, 'the buzz')
+    host.close()
+    guest.close()
   })
 
   test('ignores a late start report once a clip has resumed', async () => {

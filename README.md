@@ -16,9 +16,17 @@ it, the host hands out more — and the prize shrinks as the clue grows.
 | the lot (30s) | **2** |
 | a wrong answer, at any point | **−5** |
 
+A wrong answer costs 5 every time, but shuts nobody out: guess wrong twice, then
+get it on the third go, and you still take the song. Each player's misses show
+on their score tab for the rest of the song. In One Phone mode a second −5 on
+the same name within about a second is taken as a double-tap and ignored.
+
+The clock starts with the music, not with the tap. Spotify takes a moment to
+start a song, and the countdown — and the buzzers — wait for the first note.
+
 **Again** replays the current clue from the top without moving up the ladder —
-same length, same points, same lockouts. Useful when the room was still talking
-over the first play.
+same length, same points. Useful when the room was still talking over the first
+play.
 
 The rungs ahead are tappable: skip a stalled round straight from three seconds
 to ten without walking through every step. Forward only — dropping back would
@@ -45,7 +53,8 @@ guessing it is no reason not to hear it. Moving on silences it.
 ## Two ways to play
 
 The host switches between these at any time, mid-game, without losing scores or
-players. **Only the host needs Spotify** — in both modes the music comes out of
+players — in the lobby, or with the switch beside the scores once the game is
+going. **Only the host needs Spotify** — in both modes the music comes out of
 their device, so one Premium account covers the whole room and players never
 sign into anything.
 
@@ -59,7 +68,10 @@ sign into anything.
 - **Buzzers In** — everyone joins with the room code, votes on the genre, and buzzes.
 
 Names added in One Phone mode stay claimable: when someone joins later they can
-tap "I'm Dave" and inherit that score.
+tap "I'm Dave" and inherit that score — or just join as "Dave", which takes the
+seat directly. Each phone gets one claim, and only from a fresh seat with no
+points, so nobody can hop from name to name collecting scores. A name someone in
+the room already has is turned away, and the phone asks for another.
 
 ## Picking the music
 
@@ -210,7 +222,7 @@ squarely within its own terms.
 
 - **Next.js 15** (App Router) on **Cloudflare Workers**, via `@opennextjs/cloudflare`
 - One **Durable Object per room code** — the ephemeral shared state and the
-  WebSocket hub. No database; a room evicts itself after six idle hours
+  WebSocket hub. No database; a room evicts itself after six to seven idle hours
 - **localStorage** holds player identity and the Spotify link, so a refresh, a
   new tab or a locked phone all pick up where they left off. The link expires on
   disuse — six months untouched — rather than on age, so hosting every few weeks
@@ -226,18 +238,25 @@ squarely within its own terms.
   back as that seat, and expiry clears memory as well as storage so a forgotten
   tab cannot resurrect the room. Guests may send exactly five message types;
   the room checks that once, before any handler
-- **Opening a room and looking a code up are budgeted per address** with
-  Workers rate-limit bindings, checked in `worker/index.ts` ahead of Next:
-  thirty rooms and sixty lookups a minute. A party never comes near either;
-  scanning the 810k codes for live rooms takes days per address, and the most
-  a bot can squat is thirty codes a minute for the six hours until they expire.
+- **Opening a room, looking a code up and joining one are budgeted per
+  address** with Workers rate-limit bindings, checked in `worker/index.ts`
+  ahead of Next: thirty rooms, sixty lookups and 240 joins a minute, with IPv6
+  counted per /64 so one connection can't rotate through its own addresses. A
+  party never comes near any of them — the join budget is generous because a
+  whole room on one wifi shares an address. Scanning the 810k codes for live
+  rooms takes days per address, and the most a bot can squat is thirty codes a
+  minute for the six hours until they expire. Inside a room, each socket has a
+  message budget, a message that changes nothing is neither saved nor
+  broadcast, and a full room makes space by dropping its longest-empty seat
+  that has nothing riding on it.
   The binding is accepted on the Workers Free plan and is deliberately
   permissive — Cloudflare counts per machine and syncs lazily, so a slow
   sequential probe may never trip it while a burst does (measured on the live
   site: 400 parallel lookups, 248 refused within two seconds)
 - **Taps are idempotent where a double-tap would cost the room something**:
-  one winner per song, one dock per wrong guess, and Next and Give-them-more
-  carry the round they are leaving so a second tap cannot skip a song unheard
+  one winner per song, a second −5 on the same name within about a second
+  ignored, and Next and Give-them-more carry the round they are leaving so a
+  second tap cannot skip a song unheard
 
 ```
 worker/room.ts        the game: state machine, scoring, redaction, WS fan-out

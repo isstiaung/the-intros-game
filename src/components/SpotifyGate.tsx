@@ -12,8 +12,17 @@ interface Props {
     state: PlayerState
     deviceId: string | null
     error: string | null
+    /** Starts the connection over, keeping the link. */
+    retry: () => void
   }
 }
+
+/**
+ * Straight back to Spotify's login. The old tokens stay until the new ones
+ * replace them: wiping them first, as this used to, left a host who backed out
+ * of the login with no link at all, when the old one may have been fine.
+ */
+const linkAgain = () => void beginLogin(window.location.pathname)
 
 /**
  * The host's Spotify status, and the one place anything can go wrong with it.
@@ -96,13 +105,65 @@ export function SpotifyGate({ spotify }: Props) {
     )
   }
 
+  // Said before anything is tried: on a phone the SDK fails in ways that name
+  // nothing, and the host would be left with a player that never wakes. The
+  // seat is this device's, so the way round is a new room, not this one elsewhere.
+  if (spotify.state === 'unsupported') {
+    return (
+      <div className="panel stack">
+        <p className="notice">
+          <strong>Spotify only plays in a desktop browser.</strong> Its web player doesn&rsquo;t run on phones or
+          tablets, so the music can&rsquo;t come out of this one.
+        </p>
+        <p className="muted tiny">
+          Start the room from a laptop or desktop instead — Chrome, Edge, Firefox or Safari — and everyone else
+          joins on their phones.
+        </p>
+      </div>
+    )
+  }
+
+  // A blip, not a lost link: the tokens are kept and the connection retries by
+  // itself. This used to say the session had expired.
+  if (spotify.state === 'unreachable') {
+    return (
+      <div className="panel stack" role="status">
+        <p className="notice">
+          <strong>Can&rsquo;t reach Spotify — retrying.</strong> The link is fine; it&rsquo;s the connection, or
+          Spotify having a moment. This picks up by itself once it&rsquo;s back.
+        </p>
+        <button type="button" className="btn btn--ghost" style={{ alignSelf: 'flex-start' }} onClick={spotify.retry}>
+          Try again now
+        </button>
+      </div>
+    )
+  }
+
+  if (spotify.state === 'expired') {
+    return (
+      <div className="panel stack">
+        <p className="notice">
+          Spotify ended the session, so it needs linking again. The room and the scores carry on as they are.
+        </p>
+        <button type="button" className="btn btn--go" style={{ alignSelf: 'flex-start' }} onClick={linkAgain}>
+          Link Spotify again
+        </button>
+      </div>
+    )
+  }
+
   if (spotify.state === 'error') {
     return (
       <div className="panel stack">
         <p className="notice">{spotify.error ?? 'Spotify hit a problem.'}</p>
-        <button type="button" className="btn btn--ghost" style={{ alignSelf: 'flex-start' }} onClick={() => { logout(); location.reload() }}>
-          Link Spotify again
-        </button>
+        <div className="row" style={{ gap: '0.5rem' }}>
+          <button type="button" className="btn btn--go" onClick={spotify.retry}>
+            Try again
+          </button>
+          <button type="button" className="btn btn--ghost" onClick={linkAgain}>
+            Link Spotify again
+          </button>
+        </div>
       </div>
     )
   }

@@ -8,6 +8,12 @@ interface Props {
   awarded?: number | null
 }
 
+/** Live recordings and features can run past a hundred characters; the display face steps down for them. */
+function titleLength(name: string): 'long' | 'longer' | undefined {
+  const length = Array.from(name).length
+  return length > 60 ? 'longer' : length > 32 ? 'long' : undefined
+}
+
 export function Reveal({ track, winner, awarded }: Props) {
   return (
     <div className="reveal slam">
@@ -16,9 +22,15 @@ export function Reveal({ track, winner, awarded }: Props) {
         // eslint-disable-next-line @next/next/no-img-element
         <img className="reveal__art" src={track.artwork} alt="" />
       )}
-      <div className="stack grow" style={{ gap: '0.4rem', minWidth: '220px' }}>
+      {/*
+        A fixed basis rather than the title's width, so a long title wraps in
+        place instead of dropping the whole column under the artwork. Whether
+        the two sit side by side now depends on the screen, never the song:
+        under the artwork on a phone, where the title wants the full width.
+      */}
+      <div className="stack" style={{ gap: '0.4rem', flex: '1 1 240px', minWidth: 0 }}>
         <p className="eyebrow">It was</p>
-        <h2 className="reveal__title">{track.name}</h2>
+        <h2 className="reveal__title" data-length={titleLength(track.name)}>{track.name}</h2>
         <p className="reveal__artist">{track.artist}</p>
         <p className="muted tiny">
           {[track.album, track.year].filter(Boolean).join(' · ')}

@@ -5,7 +5,8 @@ import type { ClipState } from '@/game/types'
 
 /** Where the clip is right now, from the server's clock rather than ours. */
 export function elapsedFrom(clip: ClipState, now: number, seenAt?: number, wall: number = Date.now()): number {
-  if (clip.status !== 'playing') return Math.max(0, Math.min(clip.elapsedMs, clip.limitMs))
+  // Waiting for the first note holds the clock as still as a pause does.
+  if (clip.status !== 'playing' || clip.starting) return Math.max(0, Math.min(clip.elapsedMs, clip.limitMs))
 
   const fromServer = clip.elapsedMs + (now - clip.since)
 
@@ -33,7 +34,7 @@ export function useClipClock(clip: ClipState | null, serverNow: () => number): n
       setElapsed(0)
       return
     }
-    if (clip.status !== 'playing') {
+    if (clip.status !== 'playing' || clip.starting) {
       // Nothing moves; one reading, and no animation loop for the whole round.
       setElapsed(elapsedFrom(clip, serverNow()))
       return

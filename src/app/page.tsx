@@ -22,7 +22,7 @@ const STRUCTURED_DATA = {
   isAccessibleForFree: true,
   offers: { '@type': 'Offer', price: '0', priceCurrency: 'GBP' },
   featureList: [
-    'Play with one phone, with everyone’s phones, or remotely',
+    'Play with one phone, or with everyone’s phones as buzzers',
     'Vote on the genre, with a host veto',
     'Buzzers that settle who got in first',
     `Scoring from ${LADDER[0].points} points down to ${LADDER[LADDER.length - 1].points}, and ${POINTS_WRONG} for a wrong answer`,

@@ -1,7 +1,7 @@
 'use client'
 
 import { useMemo, useState } from 'react'
-import { HIDEABLE, revealOrder } from '@/lib/hint'
+import { graphemes, HIDEABLE, hintTitle, revealOrder } from '@/lib/hint'
 
 interface Props {
   title: string
@@ -14,10 +14,13 @@ interface Props {
  * Seeing the whole title spent the round. Most of the time the host only needs
  * enough to check a guess: the shape of the title, a letter or two, maybe the
  * artist. Each is its own tap, so they can stop the moment they can judge.
- * Remount per song (key it on the round) to cover everything again.
+ * Remount per song (key it on the round) to cover everything again. The title
+ * leaves off its trailing billing — "(feat. …)", '(From "…")' — for good.
  */
 export function AnswerHint({ title, artist }: Props) {
-  const chars = useMemo(() => Array.from(title), [title])
+  // By grapheme, not code point: a letter with its vowel sign, or an emoji with
+  // its skin tone, is one character to the eye and one step to reveal.
+  const chars = useMemo(() => graphemes(hintTitle(title)), [title])
   const order = useMemo(() => revealOrder(chars), [chars])
   const [open, setOpen] = useState(false)
   const [letters, setLetters] = useState(0)

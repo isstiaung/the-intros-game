@@ -47,6 +47,8 @@ export const ROOM_CLOSE = {
   expired: 4001,
   noRoom: 4002,
   full: 4003,
+  /** Someone in the room already has that name. Not final: the client asks for another and joins again. */
+  nameTaken: 4004,
 } as const
 
 /** Everyone on the top score, or nobody when the top score is nothing. */
@@ -166,4 +168,22 @@ export function cleanName(raw: unknown): string {
     count++
   }
   return name.trim()
+}
+
+/**
+ * One of each name per room, whatever the case: two Daves on one scoreboard
+ * cannot be told apart, and "dave" joining beside "Dave" is the same person.
+ */
+export const sameName = (a: string, b: string) => a.normalize('NFC').toLowerCase() === b.normalize('NFC').toLowerCase()
+
+/**
+ * What a joiner who gave no name is called. Numbered, because names are one
+ * per room: a second nameless phone would otherwise be turned away as a
+ * duplicate of the first.
+ */
+export function defaultName(taken: string[]): string {
+  for (let n = 1; ; n++) {
+    const name = n === 1 ? 'Player' : `Player ${n}`
+    if (!taken.some((t) => sameName(t, name))) return name
+  }
 }

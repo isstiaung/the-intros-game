@@ -17,6 +17,12 @@ export interface Player {
   /** False for roster names the host typed in One Phone mode that nobody has claimed. */
   claimed: boolean
   connected: boolean
+  /**
+   * Typed in by the host rather than joined from a phone. Stays true once a
+   * phone claims it, so a phone gets one claim: claiming a second name used to
+   * delete the first and merge its points into the second.
+   */
+  roster?: boolean
 }
 
 export interface Buzz {
@@ -48,6 +54,12 @@ export interface ClipState {
   since: number
   /** Hard stop for this rung of the ladder. */
   limitMs: number
+  /**
+   * Playing from the top, but the host's device has not reported sound yet.
+   * The clock holds and the buzzers stay shut until it does, so the room's
+   * countdown starts with the music rather than with the tap.
+   */
+  starting?: boolean
 }
 
 export interface GenreOption {
@@ -63,8 +75,11 @@ export interface RoundState {
   take: number
   clip: ClipState
   buzzes: Buzz[]
-  /** Players who have already guessed wrong this round and are out of it. */
-  lockedOut: string[]
+  /**
+   * Wrong guesses this round, by player. Each costs points but shuts nobody
+   * out: a player can miss twice and still take the song on a third go.
+   */
+  misses: Record<string, number>
   winnerId: string | null
   awarded: number | null
 }
@@ -122,12 +137,17 @@ export type ClientMessage =
   // so no access token ever reaches the server.
   | { t: 'setQueue'; tracks: Track[] }
   | { t: 'queueFailed'; reason: string }
-  | { t: 'play' }
+  // `awaitSound`: the host has a Spotify device, so hold the clock until it
+  // reports sound. Without one nothing will report, and the clock runs at once.
+  | { t: 'play'; awaitSound?: boolean }
   | { t: 'pause' }
-  | { t: 'clipEnded' }
+  // Both reports name the take they are about (round index, rung, replay
+  // count). One that crosses a replay or a new rung on the wire is ignored
+  // rather than ending, or starting the clock on, a take it never saw.
+  | { t: 'clipEnded'; index?: number; stage?: number; take?: number }
   // Sound actually started on the host's device; restart the shared countdown
   // from here so it matches what the room can hear.
-  | { t: 'clipStarted' }
+  | { t: 'clipStarted'; index?: number; stage?: number; take?: number }
   // Playback trouble seen in the host's browser, where the server cannot look.
   // Recorded only so it lands in the Worker's logs.
   | { t: 'diag'; event: string; detail: Record<string, string | number | boolean | null> }
@@ -155,4 +175,6 @@ export type ServerMessage =
   | { t: 'buzz'; playerId: string; name: string }
   // Sent only to the socket it belongs to. The secret appears in no view.
   | { t: 'identity'; playerId: string; secret: string; isHost: boolean }
-  | { t: 'error'; message: string }
+  // `code` says what the client can do about it: 'name-taken' means pick
+  // another name and join again.
+  | { t: 'error'; message: string; code?: 'name-taken' }

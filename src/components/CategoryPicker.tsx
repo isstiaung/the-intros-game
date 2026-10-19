@@ -1,10 +1,10 @@
 'use client'
 
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { AXES, DECADES, LANGUAGES, type AxisId } from '@/game/categories'
 import { ROUND_COUNTS } from '@/game/rules'
 import { GENRES } from '@/game/genres'
-import { searchArtists, searchPlaylists, type ArtistHit, type PlaylistHit } from '@/lib/spotify'
+import { searchArtists, searchPlaylists, SpotifyError, type ArtistHit, type PlaylistHit } from '@/lib/spotify'
 import { GenreCard } from '@/components/GenreCard'
 import type { GenreOption } from '@/game/types'
 
@@ -37,17 +37,45 @@ type Level =
       refined: GenreOption | null
     }
 
+/** Where the host had got to in the browse. */
+interface Browse {
+  level: Level
+  query: string
+  artists: ArtistHit[] | null
+  playlists: PlaylistHit[] | null
+  more: boolean
+  nextOffset: number
+}
+
+/**
+ * Kept across remounts for as long as the page is open. A failed queue build
+ * drops the room back to the genres, which remounts this picker, and starting
+ * over at the top lost the host's place just when they wanted the next
+ * playlist along. Held in memory, not storage: it is a convenience, and nobody
+ * else needs it.
+ */
+let remembered: Browse | null = null
+
+/** A search that failed, told apart from one that found nothing. */
+function failureCopy(err: unknown): string {
+  return err instanceof SpotifyError && err.kind === 'expired'
+    ? 'Spotify ended the session. Link it again above, then search again.'
+    : 'Couldn’t reach Spotify, so that search didn’t happen. Check the connection and try again.'
+}
+
 /** How many songs to line up. Capped at what the thinnest source can supply. */
 function CountPicker({ value, onChange }: { value: number; onChange: (n: number) => void }) {
+  const label = useId()
   return (
-    <div className="row" style={{ gap: '0.4rem' }}>
-      <span className="eyebrow">How many songs</span>
+    <div className="row" style={{ gap: '0.4rem' }} role="group" aria-labelledby={label}>
+      <span id={label} className="eyebrow">How many songs</span>
       {ROUND_COUNTS.map((n) => (
         <button
           key={n}
           type="button"
-          className="rung"
+          className="rung count"
           data-on={value === n}
+          aria-pressed={value === n}
           style={{ cursor: 'pointer' }}
           onClick={() => onChange(n)}
         >
@@ -70,32 +98,76 @@ export function CategoryPicker({
   market, pickedId, onPick, onStart, nominating, nominees = [], onToggleNominee,
   roundCount, onRoundCount,
 }: Props) {
-  const [level, setLevel] = useState<Level>({ at: 'axes' })
-  const [query, setQuery] = useState('')
+  const [level, setLevel] = useState<Level>(() => remembered?.level ?? { at: 'axes' })
+  const [query, setQuery] = useState(() => remembered?.query ?? '')
   const [busy, setBusy] = useState(false)
-  const [artists, setArtists] = useState<ArtistHit[] | null>(null)
-  const [playlists, setPlaylists] = useState<PlaylistHit[] | null>(null)
-  const [more, setMore] = useState(false)
-  const [nextOffset, setNextOffset] = useState(0)
+  const [artists, setArtists] = useState<ArtistHit[] | null>(() => remembered?.artists ?? null)
+  const [playlists, setPlaylists] = useState<PlaylistHit[] | null>(() => remembered?.playlists ?? null)
+  const [more, setMore] = useState(() => remembered?.more ?? false)
+  const [nextOffset, setNextOffset] = useState(() => remembered?.nextOffset ?? 0)
   const [refining, setRefining] = useState<'genre' | 'language' | null>(null)
+  /**
+   * Why the last search came back empty-handed, when the answer wasn't "there
+   * is nothing". Failures used to read as "Nothing came back for that", and
+   * sent hosts off rewording a search that had never reached Spotify.
+   */
+  const [failed, setFailed] = useState<{ message: string; retry: () => void } | null>(null)
   /** The latest search wins; a slower earlier one must not land on top of it. */
   const searchSeq = useRef(0)
+
+  useEffect(() => {
+    remembered = { level, query, artists, playlists, more, nextOffset }
+  }, [level, query, artists, playlists, more, nextOffset])
 
   const loadPlaylists = useCallback(
     async (q: string, offset = 0) => {
       const seq = ++searchSeq.current
       setBusy(true)
-      const page = await searchPlaylists(q, market, offset).catch(() => ({ items: [], total: 0, next: offset }))
-      if (seq !== searchSeq.current) return
-      setPlaylists((prev) => (offset === 0 ? page.items : [...(prev ?? []), ...page.items]))
-      // Paged by what Spotify handed over, not by what survived the thin-playlist
-      // filter — the two differ, and paging by the latter repeated cards.
-      setNextOffset(page.next)
-      setMore(page.next < page.total)
-      setBusy(false)
+      setFailed(null)
+      try {
+        const page = await searchPlaylists(q, market, offset)
+        if (seq !== searchSeq.current) return
+        setPlaylists((prev) => (offset === 0 ? page.items : [...(prev ?? []), ...page.items]))
+        // Paged by what Spotify handed over, not by what survived the thin-playlist
+        // filter — the two differ, and paging by the latter repeated cards.
+        setNextOffset(page.next)
+        setMore(page.next < page.total)
+      } catch (err) {
+        if (seq !== searchSeq.current) return
+        // A first page that failed is not an empty one. A later page keeps
+        // what is already showing, and Show more can ask again.
+        if (offset === 0) setPlaylists(null)
+        setFailed({ message: failureCopy(err), retry: () => void loadPlaylists(q, offset) })
+      } finally {
+        if (seq === searchSeq.current) setBusy(false)
+      }
     },
     [market],
   )
+
+  const findArtists = async (q: string) => {
+    const seq = ++searchSeq.current
+    setBusy(true)
+    setFailed(null)
+    try {
+      const hits = await searchArtists(q, market)
+      if (seq === searchSeq.current) setArtists(hits)
+    } catch (err) {
+      if (seq !== searchSeq.current) return
+      setArtists(null)
+      setFailed({ message: failureCopy(err), retry: () => void findArtists(q) })
+    } finally {
+      if (seq === searchSeq.current) setBusy(false)
+    }
+  }
+
+  // Picking up where the host left off: a list that never arrived, or failed,
+  // is asked for again rather than left blank.
+  useEffect(() => {
+    if (level.at === 'sources' && !playlists) void loadPlaylists(level.query)
+    // Once, on mount; later changes load through their own handlers.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const openSubject = useCallback(
     (axis: AxisId, option: GenreOption, shuffle: GenreOption | null, playlistQuery: string) => {
@@ -107,9 +179,13 @@ export function CategoryPicker({
     [loadPlaylists],
   )
 
-  /** Layers a genre or language onto the subject, e.g. 1980s + Punjabi. */
+  /**
+   * Layers a genre or language onto the subject, e.g. 1980s + Punjabi, or
+   * takes it off again with null. Clearing used to pass an empty option,
+   * which still counted as a refinement and left a `clear “”` button behind.
+   */
   const refine = useCallback(
-    (extra: GenreOption, term: string) => {
+    (extra: GenreOption | null, term: string) => {
       setLevel((l) => (l.at === 'sources' ? { ...l, refined: extra, query: term } : l))
       setPlaylists(null)
       setRefining(null)
@@ -121,6 +197,7 @@ export function CategoryPicker({
   const back = () => {
     setPlaylists(null)
     setArtists(null)
+    setFailed(null)
     setQuery('')
     setLevel((l) => (l.at === 'sources' ? { at: 'list', axis: l.axis } : { at: 'axes' }))
   }
@@ -146,9 +223,7 @@ export function CategoryPicker({
         e.preventDefault()
         if (!query.trim()) return
         if (level.at === 'list' && level.axis === 'artist') {
-          setBusy(true)
-          setArtists(await searchArtists(query, market).catch(() => []))
-          setBusy(false)
+          await findArtists(query)
         } else {
           setLevel({ at: 'axes' })
           void loadPlaylists(query)
@@ -159,6 +234,7 @@ export function CategoryPicker({
         className="field grow"
         value={query}
         onChange={(e) => setQuery(e.target.value)}
+        aria-label={level.at === 'list' && level.axis === 'artist' ? 'Search for an act' : 'Search Spotify for playlists'}
         placeholder={
           level.at === 'list' && level.axis === 'artist'
             ? 'Search for an act — “Oasis”, “A.R. Rahman”…'
@@ -169,6 +245,21 @@ export function CategoryPicker({
         {busy ? 'Looking…' : 'Search'}
       </button>
     </form>
+  )
+
+  const failure = failed && (
+    <div className="notice row" role="status" style={{ gap: '0.6rem' }}>
+      <span className="tiny grow">{failed.message}</span>
+      <button
+        type="button"
+        className="btn btn--ghost"
+        style={{ padding: '0.3rem 0.8rem', fontSize: '0.7rem' }}
+        disabled={busy}
+        onClick={failed.retry}
+      >
+        Try again
+      </button>
+    </div>
   )
 
   return (
@@ -197,6 +288,7 @@ export function CategoryPicker({
                 onClick={() => {
                   setPlaylists(null)
                   setArtists(null)
+                  setFailed(null)
                   setQuery('')
                   setLevel({ at: 'list', axis: axis.id })
                 }}
@@ -207,6 +299,7 @@ export function CategoryPicker({
             ))}
           </div>
           {searchBar}
+          {failure}
           {playlists && (
             <div className="choices">
               {playlists.length === 0 ? (
@@ -249,8 +342,9 @@ export function CategoryPicker({
                   />
                 ))}
               </div>
+              {failure}
               {artists?.length === 0 && <p className="muted tiny">No acts by that name.</p>}
-              {!artists && <p className="muted tiny">Search for an act to build a round from.</p>}
+              {!artists && !failed && <p className="muted tiny">Search for an act to build a round from.</p>}
             </>
           )}
 
@@ -341,6 +435,8 @@ export function CategoryPicker({
                     key={kind}
                     type="button"
                     className="rung rung--jump"
+                    // It opens a list beneath, so it says whether that list is open.
+                    aria-expanded={refining === kind}
                     onClick={() => setRefining((r) => (r === kind ? null : kind))}
                   >
                     + {kind === 'genre' ? 'Genre' : 'Language'}
@@ -350,7 +446,7 @@ export function CategoryPicker({
                   <button
                     type="button"
                     className="rung rung--jump"
-                    onClick={() => refine({ id: '', label: '', emoji: '' }, `${level.option.label} hits`)}
+                    onClick={() => refine(null, `${level.option.label} hits`)}
                   >
                     clear “{level.refined.label}”
                   </button>
@@ -400,7 +496,10 @@ export function CategoryPicker({
               {busy ? 'Loading…' : 'Show more playlists'}
             </button>
           )}
-          {playlists?.length === 0 && !busy && <p className="muted tiny">No playlists for that. The shuffle still works.</p>}
+          {failure}
+          {playlists?.length === 0 && !busy && !failed && (
+            <p className="muted tiny">No playlists for that. The shuffle still works.</p>
+          )}
           {searchBar}
         </>
       )}

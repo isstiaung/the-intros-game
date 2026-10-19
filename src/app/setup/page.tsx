@@ -1,6 +1,6 @@
 'use client'
 
-import { Suspense, useEffect, useState } from 'react'
+import { Suspense, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { beginLogin, clearClientId, findClientId, getClientId, saveClientId, usingOwnClientId } from '@/lib/spotify'
@@ -14,6 +14,9 @@ function Setup() {
   const [own, setOwn] = useState(false)
   const [origin, setOrigin] = useState('')
   const [copied, setCopied] = useState<string | null>(null)
+  /** Which copy button failed. Its error sits beside it, not down in section 2. */
+  const [copyFailed, setCopyFailed] = useState<string | null>(null)
+  const copiedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [linking, setLinking] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -49,15 +52,29 @@ function Setup() {
     setValue(handed ?? (usingOwnClientId() ? getClientId() : ''))
   }, [params])
 
-  const copy = async (text: string, what: string) => {
+  /**
+   * `what` is the value copied, which every button showing it lights up for;
+   * `from` is the button pressed, which is where a failure is reported.
+   */
+  const copy = async (text: string, what: string, from = what) => {
     try {
       await navigator.clipboard.writeText(text)
+      setCopyFailed(null)
       setCopied(what)
-      setTimeout(() => setCopied(null), 1800)
+      // One timer: a second copy inside the window used to be cleared early by the first's.
+      clearTimeout(copiedTimer.current)
+      copiedTimer.current = setTimeout(() => setCopied(null), 1800)
     } catch {
-      setError('Copying failed — select the address and copy it by hand.')
+      setCopyFailed(from)
     }
   }
+
+  const copyError = (from: string, message = 'Copying didn’t work here — select it and copy it by hand.') =>
+    copyFailed === from && (
+      <span className="notice tiny" role="status">
+        {message}
+      </span>
+    )
 
   const link = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -75,7 +92,14 @@ function Setup() {
     setLinking(true)
     // Saving and linking are one tap: a wrong redirect URI then shows up on
     // Spotify's page right now, not at the party.
-    await beginLogin('/')
+    try {
+      await beginLogin('/')
+    } catch {
+      // PKCE needs the browser's crypto, which only a secure page gets: over
+      // plain http on a LAN address this threw and left the button stuck.
+      setLinking(false)
+      setError('Couldn’t start the Spotify login in this browser. Away from localhost it needs https; open the site that way and try again.')
+    }
   }
 
   return (
@@ -101,16 +125,26 @@ function Setup() {
           href={CREATE_APP}
           target="_blank"
           rel="noreferrer"
-          onClick={() => { if (redirect) void copy(redirect, 'Redirect URIs') }}
+          onClick={() => { if (redirect) void copy(redirect, 'Redirect URIs', 'open') }}
         >
           {copied === 'Redirect URIs' ? 'Copied — Spotify is open' : 'Copy address & open Spotify'}
         </a>
+        {copyError(
+          'open',
+          `Spotify is open, but copying didn’t work here — copy the redirect URI from step ${spotifyForm.findIndex((f) => f.label === 'Redirect URIs') + 1} by hand.`,
+        )}
 
-        <ol className="stack" style={{ margin: 0, paddingLeft: '1.2rem', gap: '0.9rem' }}>
-          {spotifyForm.map((field) => (
+        {/*
+          Numbered by hand: each step is a flex column, and a flex item draws no
+          list marker, so the step numbers had quietly vanished. role="list"
+          keeps it a list for Safari's screen reader, which stops treating a
+          list as one once its markers are turned off.
+        */}
+        <ol className="stack" role="list" style={{ margin: 0, padding: 0, listStyle: 'none', gap: '0.9rem' }}>
+          {spotifyForm.map((field, i) => (
             <li key={field.label} className="stack" style={{ gap: '0.35rem' }}>
               <span>
-                <strong>{field.label}</strong>
+                <span className="mono muted">{i + 1}.</span> <strong>{field.label}</strong>
                 {field.required ? <span style={{ color: 'var(--shock)' }}> *</span> : ''}
               </span>
               <div className="row" style={{ gap: '0.5rem' }}>
@@ -129,17 +163,23 @@ function Setup() {
                   {copied === field.label ? 'Copied' : 'Copy'}
                 </button>
               </div>
+              {copyError(field.label)}
               {field.note && <span className="muted tiny">{field.note}</span>}
             </li>
           ))}
           <li className="stack" style={{ gap: '0.35rem' }}>
-            <span><strong>Which API/SDKs are you planning to use?</strong></span>
+            <span>
+              <span className="mono muted">{spotifyForm.length + 1}.</span>{' '}
+              <strong>Which API/SDKs are you planning to use?</strong>
+            </span>
             <span className="muted tiny">
               Tick <strong>Web API</strong> and <strong>Web Playback SDK</strong>. Leave the rest.
             </span>
           </li>
           <li className="stack" style={{ gap: '0.35rem' }}>
-            <span><strong>Agree and save</strong></span>
+            <span>
+              <span className="mono muted">{spotifyForm.length + 2}.</span> <strong>Agree and save</strong>
+            </span>
             <span className="muted tiny">
               Tick <em>I understand and agree with Spotify’s Developer Terms of Service and Design Guidelines</em>,
               then <strong>Save</strong>.
@@ -162,6 +202,7 @@ function Setup() {
         <form className="row" style={{ gap: '0.5rem' }} onSubmit={link}>
           <input
             className="field grow"
+            aria-label="Your Spotify app’s address, or its client ID"
             value={value}
             onChange={(e) => { setValue(e.target.value); setError(null) }}
             placeholder="developer.spotify.com/dashboard/…"
@@ -198,6 +239,7 @@ function Setup() {
               {copied === 'link' ? 'Copied' : 'Copy'}
             </button>
           </div>
+          {copyError('link')}
         </section>
       )}
 
