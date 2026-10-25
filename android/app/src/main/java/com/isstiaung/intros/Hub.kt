@@ -3,6 +3,7 @@ package com.isstiaung.intros
 import android.content.Context
 import android.graphics.Bitmap
 import com.isstiaung.intros.room.IdentityMessage
+import com.isstiaung.intros.room.Night
 import com.isstiaung.intros.room.Peer
 import com.isstiaung.intros.room.Room
 import com.isstiaung.intros.room.RoomStore
@@ -43,9 +44,17 @@ class Hub(context: Context) {
     /** Cover art for each cued song, by track id, for the host's screen and players' phones. */
     val artwork = ConcurrentHashMap<String, Bitmap>()
 
+    /** Every game played, for the History screen. */
+    val history = History(File(app.filesDir, "history.json"))
+
     init {
         val code = prefs.getString("code", null) ?: makeRoomCode().also { prefs.edit().putString("code", it).apply() }
-        room = Room(code, store = FileStore(File(app.filesDir, "room.json")), log = { android.util.Log.i("Room", it) })
+        room = Room(
+            code,
+            store = FileStore(File(app.filesDir, "room.json")),
+            log = { android.util.Log.i("Room", it) },
+            onNight = ::keepNight,
+        )
         room.restore()
         host = HostPeer(this)
         conductor = Conductor(app, this)
@@ -79,6 +88,14 @@ class Hub(context: Context) {
     fun renameHost(name: String) {
         prefs.edit().putString("hostName", name).apply()
         roomThread.execute { room.renameHost(name) }
+    }
+
+    /** A game ended: into the history, with a quizmaster off the board, as the finished screen showed it. */
+    private fun keepNight(night: Night) {
+        history.keep(
+            if (hostPlays.value) night
+            else night.copy(players = night.players.filter { !it.host }, quizmaster = night.players.find { it.host }?.name),
+        )
     }
 
     internal fun rememberHost(id: String, secret: String) {

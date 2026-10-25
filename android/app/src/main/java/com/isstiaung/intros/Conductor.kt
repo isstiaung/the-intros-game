@@ -26,6 +26,8 @@ data class MusicStatus(
     val cueing: Boolean = false,
     /** An ad is playing out before the next song: its title. */
     val adBreak: String? = null,
+    /** When the ad on now ends, by the wall clock, if the music app says how long it is. */
+    val adEndsAt: Long? = null,
     /** The whole song is playing for the room at the reveal. */
     val playingWhole: Boolean = false,
     /** Something went wrong that the host should know about, in words. */
@@ -329,8 +331,12 @@ class Conductor(private val context: Context, private val hub: Hub) {
 
     private fun onEngineEvent(event: String, detail: String) {
         when (event) {
-            "ad-break" -> _status.value = _status.value.copy(adBreak = detail)
-            "ad-break-over" -> _status.value = _status.value.copy(adBreak = null)
+            "ad-break" -> _status.value = _status.value.copy(adBreak = detail, adEndsAt = null)
+            "ad-left" -> {
+                val left = detail.toLongOrNull() ?: -1
+                _status.value = _status.value.copy(adEndsAt = if (left >= 0) System.currentTimeMillis() + left else null)
+            }
+            "ad-break-over" -> _status.value = _status.value.copy(adBreak = null, adEndsAt = null)
             "speaker-changed" -> Regex("routeLatencyMs=(\\d+)").find(detail)?.groupValues?.get(1)?.toLongOrNull()?.let { routeLatencyMs = it }
         }
         android.util.Log.i("Engine", "$event $detail")

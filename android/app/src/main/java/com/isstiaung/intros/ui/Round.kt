@@ -161,12 +161,7 @@ fun RoundScreen(hub: Hub, view: RoomView, music: MusicStatus, hostPlays: Boolean
 
             SkipIntro(hub, round.skipMs)
 
-            music.adBreak?.let {
-                Notice {
-                    Text("Ad break. The clue follows it.", style = Body.copy(fontWeight = FontWeight.Bold))
-                    Text("Ads play out loud, as on the radio.", style = Tiny)
-                }
-            }
+            if (music.adBreak != null) AdBreak(music.adEndsAt, "The clue follows it.")
             music.problem?.let { problem ->
                 Notice {
                     Text(problem, style = Body.copy(fontWeight = FontWeight.Bold))

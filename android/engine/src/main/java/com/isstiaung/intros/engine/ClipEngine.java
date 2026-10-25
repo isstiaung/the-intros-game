@@ -830,7 +830,19 @@ public final class ClipEngine {
       controls.play();
     }
     long start = SystemClock.elapsedRealtime();
-    waitFor(() -> !isAd(), 120_000);
+    // The time left, for the host's screen, whenever it moves by more than a
+    // second against the clock: a new ad in the break, or the player stalling.
+    long[] endsAt = {-1};
+    waitFor(() -> {
+      if (!isAd()) return true;
+      long left = adLeftMs();
+      long end = left < 0 ? -1 : SystemClock.elapsedRealtime() + left;
+      if ((end < 0) != (endsAt[0] < 0) || Math.abs(end - endsAt[0]) > 1000) {
+        endsAt[0] = end;
+        events.on("ad-left", Long.toString(left));
+      }
+      return false;
+    }, 120_000);
     long over = SystemClock.elapsedRealtime();
     closeGate();
     events.on("ad-break-over", (over - start) + "ms"
@@ -1103,6 +1115,18 @@ public final class ClipEngine {
     PlaybackState s = player.getPlaybackState();
     boolean locked = s != null && !can(PlaybackState.ACTION_SKIP_TO_NEXT) && !can(PlaybackState.ACTION_SEEK_TO);
     return locked && duration > 0 && duration <= 65_000;
+  }
+
+  /**
+   * How long the ad on now has left, by the player's own clock, or -1 when it
+   * doesn't say: no length, or a length no ad runs to.
+   */
+  public long adLeftMs() {
+    MediaMetadata md = player.getMetadata();
+    long duration = md == null ? 0 : md.getLong(MediaMetadata.METADATA_KEY_DURATION);
+    long at = position();
+    if (duration <= 0 || duration > 120_000 || at < 0) return -1;
+    return Math.max(0, duration - at);
   }
 
   private boolean can(long action) {

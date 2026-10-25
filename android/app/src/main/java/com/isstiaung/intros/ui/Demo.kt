@@ -4,6 +4,9 @@ import com.isstiaung.intros.MusicStatus
 import com.isstiaung.intros.room.ClipState
 import com.isstiaung.intros.room.ClipStatus
 import com.isstiaung.intros.room.Mode
+import com.isstiaung.intros.room.Night
+import com.isstiaung.intros.room.NightPlayer
+import com.isstiaung.intros.room.PlayedSong
 import com.isstiaung.intros.room.Phase
 import com.isstiaung.intros.room.Player
 import com.isstiaung.intros.room.RoomView
@@ -18,12 +21,18 @@ import com.isstiaung.intros.room.pointsAtStage
  * `adb shell am start -n com.isstiaung.intros/.MainActivity --es demo round-playing`.
  * Nothing here touches the real room or the music.
  */
-data class Demo(val view: RoomView, val music: MusicStatus, val hostPlays: Boolean = true, val stopOpen: Boolean = false)
+data class Demo(
+    val view: RoomView,
+    val music: MusicStatus,
+    val hostPlays: Boolean = true,
+    val stopOpen: Boolean = false,
+    val games: List<Night>? = null,
+)
 
 val DEMOS = listOf(
-    "lobby", "lobby-quizmaster", "music", "loading", "round-cued", "round-playing", "round-starting",
+    "lobby", "lobby-quizmaster", "music", "loading", "loading-ad", "round-cued", "round-playing", "round-starting",
     "round-paused", "round-ended", "round-skip", "round-problem", "round-quizmaster", "reveal", "reveal-nobody",
-    "finished", "stop",
+    "finished", "stop", "history",
 )
 
 fun demo(name: String): Demo? {
@@ -53,6 +62,7 @@ fun demo(name: String): Demo? {
         "lobby-quizmaster" -> Demo(view(Phase.LOBBY, list = players.map { it.copy(score = 0) }), music, hostPlays = false)
         "music" -> Demo(view(Phase.GENRE), music)
         "loading" -> Demo(view(Phase.LOADING), music.copy(cueing = true))
+        "loading-ad" -> Demo(view(Phase.LOADING), music.copy(cueing = true, adBreak = "Advertisement", adEndsAt = now + 23_000))
         "round-cued" -> Demo(view(Phase.ROUND, round(clip(ClipStatus.CUED, 0))), music)
         "round-playing" -> Demo(view(Phase.ROUND, round(clip(ClipStatus.PLAYING, 1200))), music)
         "round-starting" -> Demo(view(Phase.ROUND, round(clip(ClipStatus.PLAYING, 0, starting = true))), music)
@@ -68,6 +78,32 @@ fun demo(name: String): Demo? {
         "reveal-nobody" -> Demo(view(Phase.REVEAL, round(clip(ClipStatus.PAUSED, 2100))), music)
         "finished" -> Demo(view(Phase.FINISHED), music)
         "stop" -> Demo(view(Phase.ROUND, round(clip(ClipStatus.CUED, 0))), music, stopOpen = true)
+        "history" -> Demo(view(Phase.LOBBY), music, games = demoGames(now))
         else -> null
     }
+}
+
+/** Two made-up games for the History screen: one played, one run by a quizmaster. */
+private fun demoGames(now: Long): List<Night> {
+    val day = 24 * 60 * 60 * 1000L
+    fun song(name: String, artist: String, winner: String?, points: Int?, clueMs: Long, misses: Map<String, Int> = emptyMap()) =
+        PlayedSong(name, artist, music = "Spotify", winner = winner, points = points, clueMs = clueMs, misses = misses, at = now)
+    return listOf(
+        Night(
+            "a", now - 2 * 60 * 60 * 1000L, now - 60 * 60 * 1000L,
+            listOf(NightPlayer("Dave", 32), NightPlayer("Meera", 25), NightPlayer("Tarun", 10, host = true), NightPlayer("Priya", -5)),
+            listOf(
+                song("Bitter Sweet Symphony", "The Verve", "Dave", 10, 5_000, mapOf("Priya" to 2)),
+                song("Wonderwall", "Oasis", "Meera", 15, 3_000),
+                song("Common People", "Pulp", null, null, 30_000, mapOf("Tarun" to 1, "Dave" to 1)),
+                song("Song 2", "Blur", "Dave", 15, 3_000),
+            ),
+        ),
+        Night(
+            "b", now - 8 * day, now - 8 * day + 3_000_000,
+            listOf(NightPlayer("Priya", 22), NightPlayer("Meera", 22)),
+            listOf(song("Parklife", "Blur", "Priya", 7, 10_000), song("Disco 2000", "Pulp", "Meera", 7, 10_000)),
+            quizmaster = "Tarun",
+        ),
+    )
 }

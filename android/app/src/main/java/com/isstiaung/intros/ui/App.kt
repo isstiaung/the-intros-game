@@ -1,5 +1,6 @@
 package com.isstiaung.intros.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +34,9 @@ fun IntrosApp(hub: Hub, demoName: String? = null) {
     val hostPlays = demo?.hostPlays ?: liveHostPlays
     var stopOpen by remember(demoName) { mutableStateOf(demo?.stopOpen ?: false) }
     var settings by remember { mutableStateOf(false) }
+    var history by remember(demoName) { mutableStateOf(demoName == "history") }
+    val liveGames by hub.history.games.collectAsState()
+    val games = demo?.games ?: liveGames
     IntrosTheme {
         Box(Modifier.fillMaxSize().backdrop()) {
             val v = view
@@ -59,10 +63,18 @@ fun IntrosApp(hub: Hub, demoName: String? = null) {
                 // killed carries on from here once it's picked.
                 if (demoName == "settings" || music.player == null || settings) {
                     Wordmark(size = 40.sp)
-                    SetupScreen(hub, onDone = if (music.player != null || demoName == "settings") ({ settings = false }) else null)
+                    val done = if (music.player != null || demoName == "settings") ({ settings = false }) else null
+                    // Back from Settings, when there's somewhere to go back to.
+                    BackHandler(enabled = done != null) { done?.invoke() }
+                    SetupScreen(hub, onDone = done)
                     return@Column
                 }
-                Header(v, music, stopOpen, onStop = { stopOpen = !stopOpen }, onSettings = { settings = true })
+                if (history) {
+                    Wordmark(size = 40.sp)
+                    HistoryScreen(games, onForget = { if (demo == null) hub.history.forget(it) }, onDone = { history = false })
+                    return@Column
+                }
+                Header(v, music, stopOpen, onStop = { stopOpen = !stopOpen }, onSettings = { settings = true }, onHistory = { history = true })
                 if (stopOpen) StopMenu(hub) { stopOpen = false }
                 when (v.phase) {
                     Phase.LOBBY -> LobbyScreen(hub, v, hostPlays)

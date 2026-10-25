@@ -20,7 +20,8 @@ class RoomTest {
         override fun load() = saved[0]
         override fun save(json: String) { saved[0] = json }
     }
-    private val room = Room("ABCD", clock = { now }, store = store, newId = { "p${++ids}" })
+    private val nights = mutableListOf<Night>()
+    private val room = Room("ABCD", clock = { now }, store = store, newId = { "p${++ids}" }, onNight = { nights += it })
 
     /** A connection that keeps everything it's sent. */
     private inner class FakePeer : Peer {
@@ -380,5 +381,104 @@ class RoomTest {
         val b = Player("b", "Priya", 10, true, true)
         assertEquals("Dave and Priya tie", winnerHeadline(listOf(a, b)))
         assertEquals("Nobody wins", winnerHeadline(listOf(a.copy(score = 0))))
+    }
+
+    /** A One Phone game with these names on the board, in a round of the first song. */
+    private fun oneGame(vararg names: String): FakePeer {
+        val host = join("Host", asHost = true)
+        host.say("""{"t":"setMode","mode":"one-phone"}""")
+        for (n in names) host.say("""{"t":"addRoster","name":"$n"}""")
+        playOn(host)
+        return host
+    }
+
+    /** Picks the music and starts, as the music step does. */
+    private fun playOn(host: FakePeer, first: Int = 0) {
+        host.say("""{"t":"chooseGenre","option":{"id":"device:Spotify","label":"Spotify","emoji":"🎵"}}""")
+        host.say("""{"t":"start"}""")
+        room.queueTrack(song(first))
+    }
+
+    private fun idOf(name: String) = room.state.players.single { it.name == name }.id
+
+    @Test fun `a finished game is kept, song by song`() {
+        val host = oneGame("Dave", "Priya")
+        host.say("""{"t":"dock","playerId":"${idOf("Priya")}"}""")
+        host.say("""{"t":"extend","from":0}""")
+        host.say("""{"t":"award","playerId":"${idOf("Dave")}"}""")
+        host.say("""{"t":"next","index":0}""")
+        room.queueTrack(song(1))
+        host.say("""{"t":"reveal"}""")
+        // A second Nobody got it is the same reveal, not another song.
+        host.say("""{"t":"reveal"}""")
+        assertTrue(nights.isEmpty())
+        host.say("""{"t":"endGame"}""")
+
+        val night = nights.single()
+        assertEquals(2, night.songs.size)
+        val first = night.songs[0]
+        assertEquals("Song 0", first.name)
+        assertEquals("Dave", first.winner)
+        assertEquals(10, first.points)
+        assertEquals(5_000L, first.clueMs)
+        assertEquals(mapOf("Priya" to 1), first.misses)
+        assertEquals("Spotify", first.music)
+        assertNull(night.songs[1].winner)
+        assertEquals(3_000L, night.songs[1].clueMs)
+        assertEquals(listOf("Dave" to 10, "Host" to 0, "Priya" to -5), night.players.map { it.name to it.score })
+        assertTrue(night.players.single { it.name == "Host" }.host)
+        assertEquals("Dave wins", night.headline())
+    }
+
+    @Test fun `another round with the same scores is the same game`() {
+        val host = oneGame("Dave")
+        host.say("""{"t":"award","playerId":"${idOf("Dave")}"}""")
+        host.say("""{"t":"endGame"}""")
+        host.say("""{"t":"backToGenre"}""")
+        playOn(host, first = 1)
+        host.say("""{"t":"award","playerId":"${idOf("Host")}"}""")
+        host.say("""{"t":"endGame"}""")
+
+        assertEquals(2, nights.size)
+        assertEquals(nights[0].id, nights[1].id)
+        assertEquals(listOf("Song 0", "Song 1"), nights[1].songs.map { it.name })
+        assertEquals("Host and Dave tie", nights[1].headline())
+        // Starting over afterwards keeps nothing new: that game was kept when it finished.
+        host.say("""{"t":"restart"}""")
+        assertEquals(2, nights.size)
+    }
+
+    @Test fun `a game left for the lobby is kept, and the next is a new one`() {
+        val host = oneGame("Dave")
+        host.say("""{"t":"award","playerId":"${idOf("Dave")}"}""")
+        host.say("""{"t":"restart"}""")
+        assertEquals(1, nights.size)
+        assertEquals(15, nights[0].players.first().score)
+        assertTrue(room.state.played.isEmpty())
+
+        host.say("""{"t":"nominateGenres","options":[]}""")
+        playOn(host, first = 5)
+        host.say("""{"t":"reveal"}""")
+        host.say("""{"t":"endGame"}""")
+        assertEquals(2, nights.size)
+        assertNotEquals(nights[0].id, nights[1].id)
+        assertEquals(listOf("Song 5"), nights[1].songs.map { it.name })
+        assertEquals("Nobody wins", nights[1].headline())
+    }
+
+    @Test fun `no game is kept before its first song`() {
+        val host = oneGame("Dave")
+        host.say("""{"t":"endGame"}""")
+        host.say("""{"t":"restart"}""")
+        assertTrue(nights.isEmpty())
+    }
+
+    @Test fun `a game's songs so far come back with the room`() {
+        val host = oneGame("Dave")
+        host.say("""{"t":"award","playerId":"${idOf("Dave")}"}""")
+        val again = Room("ABCD", clock = { now }, store = store)
+        again.restore()
+        assertEquals(listOf("Song 0"), again.state.played.map { it.name })
+        assertEquals(room.state.nightId, again.state.nightId)
     }
 }

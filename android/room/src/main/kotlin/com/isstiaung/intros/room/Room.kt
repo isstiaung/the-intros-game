@@ -50,6 +50,10 @@ data class RoomState(
     var pendingIndex: Int? = null,
     var round: RoundState? = null,
     var error: String? = null,
+    /** This game's songs so far, for the history. Cleared only when the scores are. */
+    val played: MutableList<PlayedSong> = mutableListOf(),
+    var nightId: String? = null,
+    var nightStartedAt: Long? = null,
 )
 
 /*
@@ -81,6 +85,8 @@ class Room(
     private val store: RoomStore? = null,
     private val newId: () -> String = { UUID.randomUUID().toString() },
     private val log: (String) -> Unit = {},
+    /** A game to keep in the history: each time it finishes, and once more if the scores are wiped. */
+    private val onNight: (Night) -> Unit = {},
 ) {
     var state: RoomState = RoomState(code)
         private set
@@ -239,8 +245,10 @@ class Room(
         // A double-tap, a stale report, a vote for what you already voted for:
         // a message that leaves the room as it was costs no save and no push.
         val before = snapshot()
+        val wasFinished = state.phase == Phase.FINISHED
         onMessage(session, t, msg)
         if (snapshot() == before) return@synchronized
+        if (!wasFinished && state.phase == Phase.FINISHED) keepNight()
         save()
         broadcast()
     }
@@ -248,8 +256,10 @@ class Room(
     /** Runs a change from the phone itself, then saves and tells everyone if anything moved. */
     private inline fun change(block: () -> Unit) = synchronized(lock) {
         val before = snapshot()
+        val wasFinished = state.phase == Phase.FINISHED
         block()
         if (snapshot() == before) return@synchronized
+        if (!wasFinished && state.phase == Phase.FINISHED) keepNight()
         save()
         broadcast()
     }
@@ -632,6 +642,7 @@ class Room(
             "reveal" -> {
                 if (s.round == null) return
                 freezeClip()
+                if (s.phase == Phase.ROUND) recordSong()
                 s.phase = Phase.REVEAL
             }
             "next" -> {
@@ -669,6 +680,12 @@ class Room(
                 s.pendingIndex = null
             }
             "restart" -> {
+                // A game left for the lobby mid-way still happened: it's kept as it
+                // stood. One that finished was kept when it did.
+                if (s.phase != Phase.FINISHED) keepNight(endedAt = s.played.lastOrNull()?.at ?: clock())
+                s.played.clear()
+                s.nightId = null
+                s.nightStartedAt = null
                 for (p in s.players) p.score = 0
                 s.phase = Phase.LOBBY
                 clearMusic()
@@ -709,11 +726,55 @@ class Room(
             round.winnerId = playerId
             round.awarded = points
             freezeClip()
+            recordSong()
             state.phase = Phase.REVEAL
         } else {
             player.score += POINTS_WRONG
             round.misses[playerId] = (round.misses[playerId] ?: 0) + 1
         }
+    }
+
+    /** The song just revealed, into this game's history. */
+    private fun recordSong() {
+        val s = state
+        val round = s.round ?: return
+        val track = s.queue.getOrNull(round.index) ?: return
+        if (s.nightId == null) {
+            s.nightId = newId()
+            s.nightStartedAt = clock()
+        }
+        fun nameOf(id: String) = s.players.find { it.id == id }?.name
+        s.played += PlayedSong(
+            name = track.name,
+            artist = track.artist,
+            album = track.album,
+            year = track.year,
+            music = s.chosenGenre?.label,
+            winner = round.winnerId?.let(::nameOf),
+            points = round.awarded,
+            clueMs = clipMsAtStage(round.stage),
+            misses = round.misses.mapNotNull { (id, n) -> nameOf(id)?.let { it to n } }.toMap(),
+            at = clock(),
+        )
+    }
+
+    /**
+     * This game as it stands, to the history. Nothing before its first song is
+     * a game. One left mid-way ended with its last song, not when the scores
+     * were wiped, which may be much later.
+     */
+    private fun keepNight(endedAt: Long = clock()) {
+        val s = state
+        val id = s.nightId ?: return
+        if (s.played.isEmpty()) return
+        val night = Night(
+            id = id,
+            startedAt = s.nightStartedAt ?: s.played.first().at,
+            endedAt = endedAt,
+            players = s.players.sortedByDescending { it.score }.map { NightPlayer(it.name, it.score, host = it.id == s.hostId) },
+            songs = s.played.toList(),
+        )
+        runCatching { onNight(night) }.onFailure { log("history save failed: $it") }
     }
 
     private fun cuedClip(stage: Int) = ClipState(ClipStatus.CUED, 0, clock(), clipMsAtStage(stage))

@@ -47,7 +47,7 @@ fun Wordmark(text: String = "Intros", size: TextUnit = 30.sp) {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun Header(view: RoomView, music: MusicStatus, stopOpen: Boolean, onStop: () -> Unit, onSettings: () -> Unit) {
+fun Header(view: RoomView, music: MusicStatus, stopOpen: Boolean, onStop: () -> Unit, onSettings: () -> Unit, onHistory: () -> Unit) {
     val inGame = view.phase == Phase.ROUND || view.phase == Phase.REVEAL
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
@@ -69,9 +69,11 @@ fun Header(view: RoomView, music: MusicStatus, stopOpen: Boolean, onStop: () -> 
             if (view.phase != Phase.LOBBY && view.phase != Phase.FINISHED) {
                 Btn(if (stopOpen) "Close" else "Stop", onStop, kind = Kind.GHOST, small = true)
             }
-            // Back to permissions and the music app, but not mid-round, where a stray tap would cost a clue.
+            // Back to permissions and the music app, or the games so far, but not
+            // mid-round, where a stray tap would cost a clue.
             if (view.phase == Phase.LOBBY || view.phase == Phase.GENRE || view.phase == Phase.FINISHED) {
                 Btn("Settings", onSettings, kind = Kind.GHOST, small = true)
+                Btn("History", onHistory, kind = Kind.GHOST, small = true)
             }
         }
     }

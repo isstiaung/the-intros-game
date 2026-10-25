@@ -17,9 +17,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -27,6 +33,7 @@ import com.isstiaung.intros.Hub
 import com.isstiaung.intros.MusicStatus
 import com.isstiaung.intros.room.ROUND_COUNTS
 import com.isstiaung.intros.room.RoomView
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
@@ -103,12 +110,40 @@ fun LoadingScreen(view: RoomView, music: MusicStatus) {
             Text("🎵 ${music.player ?: view.chosenGenre?.label ?: ""}", style = DisplayText, textAlign = TextAlign.Center)
             Text("${view.roundCount} songs, up to thirty seconds each.", style = Tiny, textAlign = TextAlign.Center)
         }
-        music.adBreak?.let {
-            Notice {
-                Text("Ad break. The next song follows it.", style = Body)
-                Text("Ads play out loud, as on the radio.", style = Tiny)
-            }
-        }
+        if (music.adBreak != null) AdBreak(music.adEndsAt, "The next song follows it.")
         music.problem?.let { Notice { Text(it, style = Body) } }
     }
+}
+
+/**
+ * An ad playing out loud, as on the radio, with how long it has left when
+ * the music app says. Each ad in a break counts down on its own.
+ */
+@Composable
+fun AdBreak(endsAt: Long?, then: String) {
+    Notice {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Ad break", style = Body.copy(fontWeight = FontWeight.Bold), modifier = Modifier.weight(1f))
+            endsAt?.let { AdLeft(it) }
+        }
+        Text("$then Ads play out loud, as on the radio.", style = Tiny)
+    }
+}
+
+/** "0:23", ticking down; gone at nothing, while the next ad in the break, if any, says its length. */
+@Composable
+private fun AdLeft(endsAt: Long) {
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(endsAt) {
+        while (true) {
+            now = System.currentTimeMillis()
+            delay(250)
+        }
+    }
+    val left = ((endsAt - now + 999) / 1000).coerceAtLeast(0)
+    if (left <= 0) return
+    Text(
+        "%d:%02d".format(left / 60, left % 60),
+        style = TextStyle(fontFamily = BungeeFont, fontSize = 22.sp, color = Sun, fontFeatureSettings = "tnum"),
+    )
 }
