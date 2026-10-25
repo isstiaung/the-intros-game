@@ -20,10 +20,22 @@ will use.
   on session 0, which needs `RECORD_AUDIO`). It reads levels only; nothing is
   recorded or kept.
 - **The gate**, i.e. what lets the room hear the player:
-  - **Mute** (the phone's media volume): used on the phone speaker, and for
-    browsers everywhere. The player never stops, so a browser tab keeps its
-    player; a paused tab loses it within a minute and can't be brought back.
-  - **Pause** (the player's own pause): used for apps on Bluetooth.
+  - **Pause, for apps** (Spotify, Amazon, VLC, …): the cued song waits
+    paused. The stop is made by the phone's mute, which lands in ~0.15s
+    where a player's own pause sounds on for 0.3–0.5s; the pause follows
+    underneath, then the sound comes back. The song can't wait behind the
+    mute alone: raising the volume cancels a mute, and in testing one
+    volume press played the cued song to the room for 48 seconds.
+  - **Mute, for browsers:** a paused tab loses its player within a minute
+    and can't be brought back, so the tab runs on behind the mute. A guard
+    puts the mute back within ~0.1s whenever anything lifts it.
+- **Guards between clues:** a player that starts playing by itself is muted
+  and paused at once. Spotify did this a moment after a skip and played the
+  cued song for 40 seconds before the guard existed. Every parked song is also
+  checked quiet on the meter.
+- **Bluetooth is kept awake:** during a game on Bluetooth the engine plays
+  silence. After ~30s with nothing playing, Android lets the link sleep, and
+  waking it cut about a second out of the next clue.
 - **A clue counts from the first note, and only while sound is playing.** A
   slow start, a silent lead-in or a network stall costs the room nothing. The
   gate shuts early by a "tail" learned per app, route and gate, to allow for
@@ -36,13 +48,14 @@ Measured clue lengths for a "3s" clue:
 
 | Route | Clue length |
 | --- | --- |
-| Phone speaker, mute (VLC, Spotify, Amazon, Brave) | 2.99–3.05s |
-| Bluetooth, pause (VLC, Spotify, Amazon) | 2.73–3.30s |
-| Bluetooth, mute (Brave, VLC) | 2.99–3.29s |
+| Phone speaker (VLC, Spotify, Amazon, Brave) | 2.99–3.05s |
+| Bluetooth (VLC, Spotify, Amazon, Brave) | 2.88–3.20s |
+| Offline, from a downloaded Spotify album | 3.05–3.16s |
+| 15s and 30s clues | 15.05s, 30.04s |
 
-A microphone in the room heard the same within ~0.1s. Sound usually arrives
-0.1–0.9s after the tap, depending on the player; Amazon now and then took up to
-3s. The clue still counts from the first note.
+A microphone in the room heard the same within ~0.1s. Sound arrives 0.15–0.9s
+after the tap, depending on the player; a VLC replay now and then took ~3s. The
+clue still counts from the first note.
 
 ## What the engine reports, and what the host should see
 
@@ -55,9 +68,14 @@ A microphone in the room heard the same within ~0.1s. Sound usually arrives
 | `unplayable` | A song wouldn't play | Skipped automatically |
 | `player-gone` | The player's session vanished and couldn't be woken | Ask the host to open the app and press play |
 | `cue-lost` | Something moved the player off the cued song | Cue again; the answer has changed |
-| `interrupted:call` | A phone call | End the clue; offer Again |
+| `no-sound` | The player says it's playing, but nothing came out within 8s | Cue another song |
+| `interrupted:call` | The phone rang, or a call started | End the clue; offer Again |
+| `interrupted:speaker-changed` | A speaker went or came mid-clue | Same. Between clues the engine adapts by itself |
 | `interrupted:player-paused` | The player stayed paused over 5s mid-clue | Same |
 | stalls in a clue | The clock held through buffering | Nothing; the clue was still full length |
+
+It also reports, for the record: `speaker-changed` (with the new route's
+delay), `nudged`, `revived`, `re-muted` and `stopped-stray-play`.
 
 The song after an ad is skipped, because the player starts it out loud before
 the gate can close. Songs already played in a game are skipped too, so a
@@ -68,14 +86,15 @@ playlist on repeat never repeats a clue.
 Some players drop their session after sitting paused: Spotify did after ~9
 minutes once, and lasted 35 minutes another time. VLC's session went away
 after a while too. While the room is between clues, the host app calls
-`tend()` every half-minute:
+`tend()` every few seconds:
 
 - **Pause mode:** after 4 minutes it nudges the player, playing a moment with
   the phone muted, so the player counts as in use again.
 - **Mute mode:** it keeps the silently running song near 0:00 instead of
   letting it play out and move on.
 - **Lost session:** it presses the app's play button with the phone muted, then
-  picks up the new session and parks the song again. Spotify answers this; VLC
+  picks up the new session and parks the song again. Spotify answers this, even
+  after being force-stopped (as swiping it away does on many phones); VLC
   doesn't.
 
 ## Before the party (for the host)
@@ -101,7 +120,16 @@ after a while too. While the room is between clues, the host app calls
   per-app offsets, which are rougher (Amazon's ran 3.10–3.45s).
 - `MODIFY_AUDIO_SETTINGS`, for the mute.
 - A foreground service and a partial wake lock, so a locked phone keeps
-  counting. The probe's lock times out after an hour; the app must renew it.
+  counting. The lock is renewed every 5 minutes and lapses by itself if the
+  app dies.
+- **The volume buttons, during a game.** On the phone speaker nothing is
+  playing between clues, so Android sends them to the ringer. (On Bluetooth
+  the silent keep-awake stream counts as music, so there they do change the
+  music volume.) With a browser they also lift the mute, which lets a little
+  of the song out before the guard puts it back. The host app's screen should
+  take them over and set the music volume itself.
+- The volume broadcast didn't reach a not-exported receiver on Android 16, so
+  the mute guard registers an exported one and also checks every 30ms.
 - `<queries>` for launchable apps. Without it, Android 11+ hides other apps'
   names, and Amazon's ads are recognised partly by carrying the app's name.
 - **Crash safety:** the mute is written down before it's taken. A run that dies
@@ -143,7 +171,10 @@ after a while too. While the room is between clues, the host app calls
   routes need a word with Apple before anything is built on them.
 - **Apple Music on Android** should behave like any other media app.
   Untested.
-- **Still to test:** Bluetooth speaker dropping out or reconnecting mid-game;
-  first notes after the Bluetooth link sleeps; a phone call mid-clue; Spotify
-  Free; YouTube Music Premium; Samsung and Xiaomi phones, whose battery savers
-  and audio stacks are the likeliest to differ.
+- **Still to test:** Spotify Free; YouTube Music Premium; Samsung and Xiaomi
+  phones, whose battery savers and audio stacks are the likeliest to differ.
+- **Small escapes left:** 0–0.15s of sound got out a few times: a volume
+  press with a browser, the player started from outside between clues (the
+  stray-play guard's catch), a VLC skip on repeat-one, one Amazon cue. They're too
+  short to give a song away, but they're why the host app should own the
+  volume buttons.

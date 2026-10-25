@@ -82,7 +82,8 @@ final class Ear {
   /**
    * The room's view of one clue: when sound rose out of the room's own noise,
    * and when it fell back, judged against that burst's own level.
-   * Returns [start, end, plateauMb, roomMb], with start -1 when nothing stood
+   * Returns [start, end, plateauMb, roomMb, heardMs] (heardMs: time above the
+   * threshold, so a gap in the middle shows), with start -1 when nothing stood
    * clear of the room, or null with no levels to judge.
    */
   long[] burst(long from, long to) {
@@ -101,15 +102,18 @@ final class Ear {
     for (long[] s : seg) sorted.add(s[1]);
     Collections.sort(sorted);
     long plateau = sorted.get(sorted.size() * 3 / 4);  // the burst's own steady level
-    if (plateau - room < 1000) return new long[] {-1, -1, plateau, room};  // under 10 dB over the room: nothing clear
+    if (plateau - room < 1000) return new long[] {-1, -1, plateau, room, 0};  // under 10 dB over the room: nothing clear
     long threshold = Math.max(room + 600, plateau - 600);
-    long start = -1, end = -1;
+    long start = -1, end = -1, heard = 0;
+    long[] prev = null;
     for (long[] s : seg) {
       if (s[1] > threshold) {
         if (start < 0) start = s[0];
         end = s[0];
       }
+      if (prev != null && prev[1] > threshold) heard += s[0] - prev[0];
+      prev = s;
     }
-    return new long[] {start, end, plateau, room};
+    return new long[] {start, end, plateau, room, heard};
   }
 }

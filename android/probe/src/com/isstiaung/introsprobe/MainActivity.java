@@ -112,6 +112,15 @@ public class MainActivity extends Activity {
     if (saved == null) handle(getIntent());
   }
 
+  /** How long each clue is: 3s is the opening bid; the ladder goes up to 30s. */
+  private volatile int clipMs = 3000;
+
+  /** For a test, nudge a paused player sooner than the engine's 4 minutes; 0 leaves it. */
+  private volatile long nudgeAfterMs;
+
+  /** How often the game's wake lock is renewed; a test shortens it to see a renewal happen. */
+  private volatile long renewMs = 5 * 60_000L;
+
   /** Whether the reveal tends the player; off, to test a session dropping and coming back. */
   private volatile boolean tendOn = true;
 
@@ -157,14 +166,15 @@ public class MainActivity extends Activity {
         ? com.isstiaung.introsprobe.engine.ClipEngine.Control.PAUSE
         : "mute".equals(controlName)
             ? com.isstiaung.introsprobe.engine.ClipEngine.Control.MUTE
-            : com.isstiaung.introsprobe.engine.ClipEngine.defaultControl(this, pkg);
+            : null;  // the engine picks from the route, and again if the speaker changes
     com.isstiaung.introsprobe.engine.ClipEngine e = new com.isstiaung.introsprobe.engine.ClipEngine(
         this, c, this::find, metered ? m : null, ctl, (ev, detail) -> log("EVENT " + ev + " " + detail));
+    if (nudgeAfterMs > 0) e.nudgeAfterMs = nudgeAfterMs;
     long route = com.isstiaung.introsprobe.engine.ClipEngine.routeLatencyMs();
     earRunning = earOn && ear.start(this);
     log(String.format(Locale.ROOT, "GAME %s metered=%b preload=%b revealMs=%d routeLatencyMs=%d ear=%s",
         e.describe(), metered, preload, revealMs, route, earRunning ? ear.source : "off"));
-    startForegroundService(new Intent(this, ProbeService.class));
+    startForegroundService(new Intent(this, ProbeService.class).putExtra("renewMs", renewMs));
     try {
       com.isstiaung.introsprobe.engine.ClipEngine.Cue last = null;
       for (int n = 1; n <= rounds; n++) {
@@ -173,7 +183,7 @@ public class MainActivity extends Activity {
         // The room argues over the answer; the host app tends the player meanwhile.
         long wait;
         while ((wait = revealStart + revealMs - SystemClock.elapsedRealtime()) > 0) {
-          Thread.sleep(Math.min(wait, 30_000));
+          Thread.sleep(Math.min(wait, 10_000));
           if (tendOn && SystemClock.elapsedRealtime() < revealStart + revealMs) {
             String trouble = e.tend();
             if (trouble != null) log("TEND problem=" + trouble);
@@ -189,15 +199,25 @@ public class MainActivity extends Activity {
         }
         if (n == interruptRound) interruptSoon(e);
         // Anything the room heard between the last skip and the tap gave the clue away.
-        String leak = metered && cue.lastSkipAt > 0 ? " leakMs=" + m.soundingMsBetween(cue.lastSkipAt, tapAt) : "";
-        com.isstiaung.introsprobe.engine.ClipEngine.Clip clip = e.play(3000);
-        if (!leak.isEmpty()) log("LEAK n=" + n + leak);
+        long leakMs = 0;
+        for (long[] b : m.burstsBetween(cue.lastSkipAt, tapAt)) leakMs += b[1] - b[0] + 10;
+        String leak = metered && cue.lastSkipAt > 0 ? " leakMs=" + leakMs : "";
+        com.isstiaung.introsprobe.engine.ClipEngine.Clip clip = e.play(clipMs);
+        if (!leak.isEmpty()) {
+          StringBuilder at = new StringBuilder();
+          java.text.SimpleDateFormat clock = new java.text.SimpleDateFormat("HH:mm:ss", Locale.ROOT);
+          long wallOffset = System.currentTimeMillis() - SystemClock.elapsedRealtime();
+          for (long[] b : m.burstsBetween(cue.lastSkipAt, tapAt)) {
+            at.append(' ').append(clock.format(new java.util.Date(b[0] + wallOffset))).append('+').append(b[1] - b[0]).append("ms");
+          }
+          log("LEAK n=" + n + leak + (at.length() == 0 ? "" : " bursts:" + at));
+        }
         logClip("ROUND", n, cue, clip, tapAt, m, metered);
         last = cue;
       }
       if (last != null) {
         long tapAt = SystemClock.elapsedRealtime();
-        logClip("AGAIN", rounds + 1, last, e.play(3000), tapAt, m, metered);
+        logClip("AGAIN", rounds + 1, last, e.play(clipMs), tapAt, m, metered);
       }
     } finally {
       e.release();
@@ -220,13 +240,21 @@ public class MainActivity extends Activity {
           : String.format(Locale.ROOT, "tapToSoundMs=%d SOUNDING=%d span=%d",
               span[0] - tapAt, m.soundingMsBetween(clip.openAt - 50, clip.closeAt + 900), span[1] - span[0]);
     }
+    if (metered) {
+      // Where the sound actually was, relative to the gate opening, to see any gap.
+      StringBuilder parts = new StringBuilder();
+      for (long[] b : m.burstsBetween(clip.openAt - 50, clip.closeAt + 900)) {
+        parts.append(' ').append(b[0] - clip.openAt).append("..").append(b[1] - clip.openAt);
+      }
+      heard += " meterBursts:" + parts;
+    }
     if (earRunning) {
       Thread.sleep(700);
       long[] b = ear.burst(clip.openAt, clip.closeAt + 1500);
       heard += b == null ? " ROOM=no-levels"
           : b[0] < 0 ? String.format(Locale.ROOT, " ROOM=unclear roomLevel=%.1fdB floor=%.1fdB", b[2] / 100.0, b[3] / 100.0)
-          : String.format(Locale.ROOT, " ROOM=%d roomStartAfterOpen=%d roomEndAfterClose=%d roomLevel=%.1fdB floor=%.1fdB",
-              b[1] - b[0], b[0] - clip.openAt, b[1] - clip.closeAt, b[2] / 100.0, b[3] / 100.0);
+          : String.format(Locale.ROOT, " ROOM=%d roomHeard=%d roomStartAfterOpen=%d roomEndAfterClose=%d roomLevel=%.1fdB floor=%.1fdB",
+              b[1] - b[0], b[4], b[0] - clip.openAt, b[1] - clip.closeAt, b[2] / 100.0, b[3] / 100.0);
     }
     log(String.format(Locale.ROOT,
         "%s n=%d ok=%b problem=%s cueMs=%d skips=%d ads=%d unplayable=%d repeats=%d counted=%d stalls=%d stallMs=%d lead=%d %s title=\"%s\"",
@@ -304,7 +332,28 @@ public class MainActivity extends Activity {
       earOn = intent.getBooleanExtra("ear", false);
       repeatMode = intent.getIntExtra("repeat", -1);
       tendOn = intent.getBooleanExtra("tend", true);
+      renewMs = intent.getLongExtra("renewMs", 5 * 60_000L);
+      nudgeAfterMs = intent.getLongExtra("nudgeAfterMs", 0);
+      clipMs = intent.getIntExtra("clip", 3000);
       ui.postDelayed(() -> background(() -> runGame(game, rounds, control, preload, reveal, interruptRound, meterOn)), 600);
+      return;
+    }
+    // Test clean-up: put the music volume back where the host had it.
+    int volume = intent.getIntExtra("musicVolume", -1);
+    if (volume >= 0) {
+      AudioManager audio = getSystemService(AudioManager.class);
+      audio.setStreamVolume(AudioManager.STREAM_MUSIC, volume, 0);
+      log("VOLUME music=" + audio.getStreamVolume(AudioManager.STREAM_MUSIC));
+      return;
+    }
+    // Test clean-up: pause one named player. `cmd media_session dispatch pause`
+    // goes to whichever app Android last sent media buttons to, not
+    // necessarily the one playing, and once left VLC playing test tones.
+    String pause = intent.getStringExtra("pause");
+    if (pause != null) {
+      MediaController c = find(pause);
+      if (c != null) c.getTransportControls().pause();
+      log((c == null ? "NO_SESSION" : "PAUSED") + " pkg=" + pause);
       return;
     }
     // Test set-up: set one player going, out loud, and leave it (e.g. to wait for an ad).

@@ -20,6 +20,7 @@ public final class Meter {
   public static final int SOUND_MB = -5500;
 
   private final List<long[]> levels = Collections.synchronizedList(new ArrayList<>());
+  private final List<long[]> bursts = Collections.synchronizedList(new ArrayList<>());
   private volatile boolean running;
 
   /** False if the phone won't allow metering its output. */
@@ -30,6 +31,7 @@ public final class Meter {
       v.setEnabled(true);
       running = true;
       levels.clear();
+      bursts.clear();
       new Thread(() -> {
         byte[] wave = new byte[v.getCaptureSize()];
         try {
@@ -42,7 +44,19 @@ public final class Meter {
             }
             double rms = Math.sqrt(sum / wave.length);
             long mb = rms < 0.5 ? -9600 : Math.round(2000 * Math.log10(rms / 128));
-            levels.add(new long[] {SystemClock.elapsedRealtime(), mb});
+            long now = SystemClock.elapsedRealtime();
+            levels.add(new long[] {now, mb});
+            if (mb > SOUND_MB) {
+              synchronized (bursts) {
+                long[] last = bursts.isEmpty() ? null : bursts.get(bursts.size() - 1);
+                if (last != null && now - last[1] < 250) {
+                  last[1] = now;
+                } else {
+                  bursts.add(new long[] {now, now});
+                  if (bursts.size() > 2000) bursts.remove(0);
+                }
+              }
+            }
             // Keep the last minute; a whole game would otherwise grow without end.
             if (levels.size() > 6000) levels.subList(0, 1000).clear();
             Thread.sleep(10);
@@ -71,6 +85,21 @@ public final class Meter {
     return -1;
   }
 
+  /**
+   * The start of the first sound at or after `from` that lasts at least
+   * `minMs`, or -1. A click doesn't count: a VLC replay once clicked at 1.1s
+   * and only started at 3.2s, and the clue would have counted the silence.
+   */
+  public long firstSustainedSince(long from, long minMs) {
+    synchronized (bursts) {
+      for (long[] b : bursts) {
+        long start = Math.max(b[0], from);
+        if (b[1] >= from && b[1] - start >= minMs) return start;
+      }
+    }
+    return -1;
+  }
+
   /** First and last moments with sound between two times; [-1, -1] if none. */
   public long[] soundBetween(long from, long to) {
     long first = -1, last = -1;
@@ -82,6 +111,21 @@ public final class Meter {
       }
     }
     return new long[] {first, last};
+  }
+
+  /**
+   * Each stretch of sound between two moments, as [start, end] pairs, gaps
+   * under 250ms joined. Kept for the whole game, unlike the level readings
+   * (about the last minute), so a long gap can be checked end to end. The
+   * meter hears the whole phone, notification chimes included, so a stray
+   * burst can be matched to what caused it.
+   */
+  public List<long[]> burstsBetween(long from, long to) {
+    List<long[]> out = new ArrayList<>();
+    synchronized (bursts) {
+      for (long[] b : bursts) if (b[1] >= from && b[0] <= to) out.add(new long[] {Math.max(b[0], from), Math.min(b[1], to)});
+    }
+    return out;
   }
 
   /** Total time actually sounding between two moments — what the room heard, gaps and stalls left out. */

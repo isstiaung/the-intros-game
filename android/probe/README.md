@@ -67,10 +67,23 @@ adb shell am start -n com.isstiaung.introsprobe/.MainActivity --es wake com.spot
 adb shell am start -n com.isstiaung.introsprobe/.MainActivity --ei watch 10
 
 # A whole game through the clip engine (engine/), as the host app will run it.
-# Extras: control mute|pause, preload, rounds, reveal (ms), interruptRound,
-# repeat 0|1|2 (sets the player's repeat first), ear (times the room through
-# the phone's own microphone; steady test tones only, not real music).
+# Extras: control mute|pause, preload, rounds, reveal (ms), clip (ms),
+# interruptRound, repeat 0|1|2 (sets the player's repeat first), ear (times the
+# room through the phone's own microphone; steady test tones only, not real
+# music), tend false (to test a lost session), --el nudgeAfterMs / renewMs
+# (shorter, for a test).
 adb shell am start -n com.isstiaung.introsprobe/.MainActivity --es game org.videolan.vlc --ei rounds 4 --ez ear true
+
+# Set-up and clean-up: set one player going, pause one player, set the music volume.
+# (`cmd media_session dispatch pause` goes to whichever app last had the media
+# buttons, not necessarily the one playing.)
+adb shell am start -n com.isstiaung.introsprobe/.MainActivity --es resume com.brave.browser
+adb shell am start -n com.isstiaung.introsprobe/.MainActivity --es pause org.videolan.vlc
+adb shell am start -n com.isstiaung.introsprobe/.MainActivity --ei musicVolume 7
+
+# Reinstall with a force-stop first. Otherwise Android can re-open the probe
+# with the last command it was launched with, and replay an old test.
+adb shell am force-stop com.isstiaung.introsprobe && adb install -r build/intros-probe.apk
 ```
 
 Game results, same phone, 25 October 2026. `SOUNDING` is how long the phone
@@ -78,7 +91,8 @@ actually played each "3s" clue:
 
 | Case | Result |
 | --- | --- |
-| VLC, Spotify, Amazon on the phone or a Bluetooth speaker | 2.8–3.3s; the room heard the same within ~0.1s on test tones |
+| VLC, Spotify, Amazon, Brave on the phone speaker | 2.99–3.05s |
+| The same on a Bluetooth speaker | 2.88–3.20s; the room heard the same within ~0.1s on test tones |
 | Network stall mid-clue (throttled stream into VLC) | the clock holds; 2.8–3.3s of sound either side of the gap |
 | Same stall, next song pre-loaded during the reveal | no stall reaches the clue at all |
 | Another app takes the audio for 2.5s mid-clue | the player pauses and resumes; the clock holds; 3.2s heard |
@@ -86,6 +100,10 @@ actually played each "3s" clue:
 | Player on repeat comes back round | repeats skipped; then `all-played` |
 | Last song with repeat off | `playlist-ended` |
 | Probe killed while holding the mute | next launch pauses the player, then unmutes |
+| Bluetooth speaker disconnected or reconnected | between clues the engine adapts; mid-clue the clue stops for an Again |
+| Phone rings mid-clue | `interrupted:call` within ~0.35s, before it's answered |
+| Volume pressed between clues | apps: nothing heard (the song waits paused); a browser: 0.06–0.11s before the guard re-mutes |
+| Airplane mode, downloaded Spotify album | 3.05–3.16s |
 
 VLC reports "paused", not "buffering", while it waits on the network, so a
 pause the engine didn't ask for holds the clock for up to 5s before it counts

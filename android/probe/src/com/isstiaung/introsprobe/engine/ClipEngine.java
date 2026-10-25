@@ -31,10 +31,11 @@ import java.util.Locale;
  *    eating into the clue.
  *  - The next song is cued during the reveal, gate closed, so a slow network
  *    never delays the round itself.
- *  - The "gate" is either the phone's media mute (MUTE: the player never stops,
- *    so browser tabs and Spotify keep their sessions, and stops are crisp) or
- *    the player's own pause (PAUSE: for Bluetooth speakers, which apply mute
- *    themselves and fade it in slowly).
+ *  - The "gate" is the player's own pause (PAUSE: apps), with the phone's mute
+ *    making the stop crisp; or, for players that must never stop, the mute
+ *    alone (MUTE: browser tabs, which lose their player when paused). A song
+ *    left running behind the mute is exposed by any volume press, since
+ *    raising the volume cancels a mute, so only browsers do that, guarded.
  *  - Ads are let through as ad breaks, never muted; songs that won't play are
  *    skipped; the end of a playlist, a repeat-one loop and running out of skips
  *    are reported rather than misbehaving.
@@ -96,7 +97,17 @@ public final class ClipEngine {
   private final AudioManager audio;
   private final Meter meter;
   private final MuteGuard mute;
-  private final Control control;
+  /** The gate in use. Picked from the route unless the host fixed it, and picked again when the speaker changes. */
+  private volatile Control control;
+  private final boolean followRoute;
+  /** Set when a speaker comes or goes; the game thread deals with it at the next chance. */
+  private volatile boolean routeChanged;
+  private volatile boolean routeIsBluetooth;
+  private final android.media.AudioDeviceCallback routeWatcher;
+  private final android.content.BroadcastReceiver volumeGuard;
+  private final Thread muteWatch;
+  private volatile boolean watching = true;
+  private final LinkKeeper link = new LinkKeeper();
   private final Events events;
   private final SharedPreferences prefs;
   /** Every song this game has cued: a player on repeat comes back round to them. */
@@ -124,10 +135,27 @@ public final class ClipEngine {
   private volatile long pausedSince = -1;
   /** Spotify drops its session after ~9 minutes paused; well before that, the engine nudges it. */
   static final long NUDGE_AFTER_MS = 4 * 60_000;
+  /** How long a paused player sits before a nudge; a test shortens it. */
+  public volatile long nudgeAfterMs = NUDGE_AFTER_MS;
+  /**
+   * True while the engine itself has the player playing outside a clue: an ad
+   * break, a nudge, a revive. Any other playing between clues is stray.
+   */
+  private volatile boolean onPurpose;
+  /** True while the game thread is closing the gate itself; the stray guard then keeps out of its way. */
+  private volatile boolean closing;
+  /** A first note this long after the gate opens and there's none: give up rather than wait out the clock. */
+  static final long NO_SOUND_MS = 8000;
+
   /** The song the last cue parked, to catch the player having moved off it. */
   private volatile String cuedTitle = "";
 
-  public ClipEngine(Context context, MediaController player, Finder finder, Meter meter, Control control, Events events) {
+  /**
+   * `gate` null follows the route. It isn't called `control`: inside the
+   * watchers below, that name meant this parameter and not the live field, so
+   * the stray-play guard read null and never fired.
+   */
+  public ClipEngine(Context context, MediaController player, Finder finder, Meter meter, Control gate, Events events) {
     this.context = context;
     this.player = player;
     this.finder = finder;
@@ -136,7 +164,8 @@ public final class ClipEngine {
     this.audio = context.getSystemService(AudioManager.class);
     this.meter = meter;
     this.mute = new MuteGuard(context);
-    this.control = control;
+    this.followRoute = gate == null;
+    this.control = gate == null ? defaultControl(context, pkg) : gate;
     this.events = events;
     this.prefs = context.getSharedPreferences("engine", Context.MODE_PRIVATE);
     this.appLabel = labelOf(context, pkg);
@@ -149,6 +178,11 @@ public final class ClipEngine {
         if (state == null) return;
         int s = state.getState();
         if (inClip) events.on("player-state", s + "@" + (SystemClock.elapsedRealtime() - clipOpenedAt) + "ms");
+        if (s == PlaybackState.STATE_PLAYING && control == Control.PAUSE && !inClip && !onPurpose && !closing
+            && !pausingOurselves && !isAd()) {
+          stopStray();
+          return;
+        }
         if (pausingOurselves || !expectPlaying) return;
         if (s == PlaybackState.STATE_PLAYING) {
           sawPlaying = true;
@@ -164,15 +198,132 @@ public final class ClipEngine {
       }
     };
     player.registerCallback(watcher, watchHandler);
-    // A phone call takes the audio whatever the player does.
+    // A Bluetooth speaker switched off, run flat or out of range, or one
+    // connecting mid-game. Registering reports the current devices at once,
+    // so only a real change of route counts.
+    routeIsBluetooth = onBluetooth(context);
+    routeWatcher = new android.media.AudioDeviceCallback() {
+      @Override
+      public void onAudioDevicesAdded(AudioDeviceInfo[] added) {
+        noticeRoute();
+      }
+
+      @Override
+      public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) {
+        noticeRoute();
+      }
+    };
+    audio.registerAudioDeviceCallback(routeWatcher, watchHandler);
+    if (routeIsBluetooth) link.start();
+    // Raising the volume cancels a mute. With the mute as the only gate, the
+    // song waiting behind it would be heard, so put the mute straight back.
+    volumeGuard = new android.content.BroadcastReceiver() {
+      @Override
+      public void onReceive(Context c, android.content.Intent i) {
+        holdMute();
+      }
+    };
+    android.content.IntentFilter volume = new android.content.IntentFilter();
+    volume.addAction("android.media.VOLUME_CHANGED_ACTION");
+    volume.addAction("android.media.STREAM_MUTE_CHANGED_ACTION");
+    if (android.os.Build.VERSION.SDK_INT >= 33) {
+      // Exported: on Android 16 the system's volume broadcast never reached a
+      // not-exported receiver. Safe, since holdMute() checks the real state.
+      context.registerReceiver(volumeGuard, volume, null, watchHandler, Context.RECEIVER_EXPORTED);
+    } else {
+      context.registerReceiver(volumeGuard, volume, null, watchHandler);
+    }
+    // And a check that needs no broadcast at all.
+    muteWatch = new Thread(() -> {
+      try {
+        while (watching) {
+          holdMute();
+          Thread.sleep(30);
+        }
+      } catch (InterruptedException ignored) {
+        // Stopping.
+      }
+    }, "mute-watch");
+    muteWatch.start();
+    // A phone call takes the audio whatever the player does, and a ringing
+    // phone has already spoiled the clue before anyone answers it.
     if (android.os.Build.VERSION.SDK_INT >= 31) {
       modeListener = mode -> {
-        if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION) interruption = "call";
+        if (mode == AudioManager.MODE_RINGTONE || mode == AudioManager.MODE_IN_CALL
+            || mode == AudioManager.MODE_IN_COMMUNICATION) {
+          interruption = "call";
+        }
       };
       audio.addOnModeChangedListener(context.getMainExecutor(), modeListener);
     } else {
       modeListener = null;
     }
+  }
+
+  private void noticeRoute() {
+    boolean bt = onBluetooth(context);
+    if (bt == routeIsBluetooth) return;
+    routeIsBluetooth = bt;
+    routeChanged = true;
+  }
+
+  /**
+   * Between clues, after the speaker changed: the gate that suits the new
+   * route, and the player put back how that gate needs it. Android pauses most
+   * players when a Bluetooth speaker goes; one that must keep running (a
+   * browser tab) is restarted under the mute at once, before it loses its
+   * player.
+   */
+  private void adaptToRoute() throws InterruptedException {
+    routeChanged = false;
+    if (routeIsBluetooth) link.start(); else link.stop();
+    Control was = control;
+    Control now = followRoute ? defaultControl(context, pkg) : control;
+    if (now == Control.MUTE) {
+      mute.mute();
+      Thread.sleep(MuteGuard.SETTLE_MS);
+      control = now;
+      ensurePlaying();
+      expectPlaying = true;
+    } else {
+      if (was == Control.MUTE) {
+        // Running silently under the mute: park it, then give the sound back.
+        parkQuietly();
+        mute.unmute();
+      }
+      control = now;
+      expectPlaying = false;
+    }
+    events.on("speaker-changed", (routeIsBluetooth ? "bluetooth" : "local") + " control=" + control
+        + " routeLatencyMs=" + routeLatencyMs());
+  }
+
+  /** With the mute as the gate and the gate shut, put back a mute someone else lifted. */
+  private void holdMute() {
+    if (control != Control.MUTE || inClip || onPurpose || !mute.isHeld()) return;
+    if (audio.isStreamMute(AudioManager.STREAM_MUSIC)) return;
+    mute.mute();
+    events.on("re-muted", "the mute was lifted between clues");
+  }
+
+  /**
+   * The player started playing between clues without being asked: Spotify did
+   * a moment after a skip, after the engine had already parked it, and played
+   * the cued song to the room for 40 seconds. Shut it out at once, on the
+   * watcher thread, and give the sound back once its buffer has run dry.
+   */
+  private void stopStray() {
+    mute.mute();
+    pausingOurselves = true;
+    controls.pause();
+    pausedSince = SystemClock.elapsedRealtime();
+    events.on("stopped-stray-play", title());
+    watchHandler.postDelayed(() -> {
+      // If the game thread has since started a stop of its own, that stop owns the mute now.
+      if (closing || inClip || onPurpose || control != Control.PAUSE) return;
+      pausingOurselves = false;
+      mute.unmute();
+    }, MuteGuard.DRAIN_MS);
   }
 
   /** Something took the audio since the last clue started: a call, another app, the player closing. */
@@ -181,13 +332,12 @@ public final class ClipEngine {
   }
 
   /**
-   * Bluetooth speakers do their own fading, so they get the player's pause;
-   * everything else the mute. Browsers always get the mute: a paused tab drops
-   * its player within a minute and can't be brought back.
+   * Apps get the pause, so the cued song waits paused and a volume press
+   * between clues gives nothing away. Browsers get the mute: a paused tab
+   * drops its player within a minute and can't be brought back.
    */
   public static Control defaultControl(Context context, String pkg) {
-    if (isBrowser(context, pkg)) return Control.MUTE;
-    return onBluetooth(context) ? Control.PAUSE : Control.MUTE;
+    return isBrowser(context, pkg) ? Control.MUTE : Control.PAUSE;
   }
 
   /** Opens any web page, not just its own service's links: a music app answers only for its own site. */
@@ -196,6 +346,45 @@ public final class ClipEngine {
         .addCategory(android.content.Intent.CATEGORY_BROWSABLE)
         .setPackage(pkg);
     return !context.getPackageManager().queryIntentActivities(web, 0).isEmpty();
+  }
+
+  /**
+   * Plays silence for as long as a game runs on Bluetooth. After ~30s with
+   * nothing playing, Android lets the Bluetooth link sleep, and waking it
+   * dropped about a second out of the start of a clue (the room heard the
+   * first notes, a gap, then the rest). A silent stream keeps it awake. It
+   * also means Android counts music as playing, so the volume keys adjust
+   * the music, not the ringer.
+   */
+  private static final class LinkKeeper {
+    private volatile boolean running;
+
+    synchronized void start() {
+      if (running) return;
+      running = true;
+      new Thread(() -> {
+        int rate = 48000;
+        AudioTrack track = new AudioTrack.Builder()
+            .setAudioAttributes(new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+            .setAudioFormat(new AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build())
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build();
+        short[] silence = new short[rate / 10 * 2];
+        try {
+          track.play();
+          while (running) track.write(silence, 0, silence.length);  // blocks while the buffer is full
+        } finally {
+          track.stop();
+          track.release();
+        }
+      }, "link-keeper").start();
+    }
+
+    synchronized void stop() {
+      running = false;
+    }
   }
 
   /** Whether music is currently going out over Bluetooth. */
@@ -254,12 +443,13 @@ public final class ClipEngine {
   /* Learned per app, route and gate: how much sound follows a close.   */
 
   private String key(String what) {
-    return what + ":" + pkg + ":" + (onBluetooth(context) ? "bt" : "local") + ":" + control;
+    // "2": the pause gate has stopped by the mute since 25 Oct 2026, so its old tails no longer apply.
+    return what + "2:" + pkg + ":" + (onBluetooth(context) ? "bt" : "local") + ":" + control;
   }
 
   public long tailMs() {
-    // First guesses from the probe: the mute lands in ~0.14s; a pause anywhere from 0.1s (Amazon) to 0.4s (Spotify).
-    return prefs.getLong(key("tail"), control == Control.MUTE ? 140 : 300);
+    // First guess from the probe: both gates now stop by the mute, which lands in ~0.14s.
+    return prefs.getLong(key("tail"), 150);
   }
 
   private void learnTail(long measured) {
@@ -281,17 +471,28 @@ public final class ClipEngine {
       if (meter != null) waitFor(() -> meter.silentForMs() > 100, 700);
       ensurePlaying();
     } else {
-      pausingOurselves = true;
+      // The mute makes the stop: it lands in ~0.15s, where a player's own
+      // pause sounds on for 0.3–0.5s. The pause follows underneath, and the
+      // sound comes back once the player has run dry.
+      closing = true;
       try {
-        // A player mid-change (a skip landing, an ad handing over) can take
-        // the pause and play on regardless; with a meter, check it went quiet.
         for (int tries = 0; tries < 3; tries++) {
-          controls.pause();
-          waitFor(() -> !playing(), 3000);
-          if (meter == null || waitFor(() -> meter.silentForMs() > 150, 1500)) break;
+          mute.mute();
+          pausingOurselves = true;
+          try {
+            controls.pause();
+            waitFor(() -> !playing(), 3000);
+            Thread.sleep(MuteGuard.DRAIN_MS);
+          } finally {
+            pausingOurselves = false;
+            mute.unmute();
+          }
+          // A player mid-change (a skip landing, an ad handing over) can take
+          // the pause and play on regardless. Check by ear once the mute is off.
+          if (meter == null || !waitFor(() -> meter.silentForMs() < 50, 300)) break;
         }
       } finally {
-        pausingOurselves = false;
+        closing = false;
       }
       pausedSince = SystemClock.elapsedRealtime();
     }
@@ -324,10 +525,11 @@ public final class ClipEngine {
    */
   public String tend() throws InterruptedException {
     if (!alive() && !revive()) return "player-gone";
+    if (routeChanged) adaptToRoute();
     if (control == Control.MUTE) {
       // Muted throughout: the room hears nothing, the song never runs out.
       if (position() > 60_000) controls.seekTo(0);
-    } else if (pausedSince > 0 && SystemClock.elapsedRealtime() - pausedSince > NUDGE_AFTER_MS) {
+    } else if (pausedSince > 0 && SystemClock.elapsedRealtime() - pausedSince > nudgeAfterMs) {
       nudge();
     }
     return null;
@@ -351,6 +553,7 @@ public final class ClipEngine {
   /** A moment of the cued song with the phone muted, so the player counts as in use again. */
   private void nudge() throws InterruptedException {
     mute.mute();
+    onPurpose = true;
     try {
       Thread.sleep(MuteGuard.SETTLE_MS);
       controls.play();
@@ -360,6 +563,7 @@ public final class ClipEngine {
       parkQuietly();
       events.on("nudged", title());
     } finally {
+      onPurpose = false;
       mute.unmute();
     }
   }
@@ -371,10 +575,13 @@ public final class ClipEngine {
    */
   private boolean revive() throws InterruptedException {
     mute.mute();
+    onPurpose = true;
     try {
       long now = SystemClock.uptimeMillis();
       for (int action : new int[] {android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.ACTION_UP}) {
-        android.content.Intent press = new android.content.Intent(android.content.Intent.ACTION_MEDIA_BUTTON).setPackage(pkg);
+        // Including a stopped app: swiping a player away from recents stops it on many phones.
+        android.content.Intent press = new android.content.Intent(android.content.Intent.ACTION_MEDIA_BUTTON).setPackage(pkg)
+            .addFlags(android.content.Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
         press.putExtra(android.content.Intent.EXTRA_KEY_EVENT,
             new android.view.KeyEvent(now, now, action, android.view.KeyEvent.KEYCODE_MEDIA_PLAY, 0));
         context.sendBroadcast(press);
@@ -386,11 +593,12 @@ public final class ClipEngine {
       adopt(finder.find(pkg));
       waitFor(this::playing, 3000);
       controls.seekTo(0);
-      waitFor(() -> position() < 400, 2500);
+      waitFor(() -> position() < 1000, 2500);
       if (control == Control.PAUSE) parkQuietly();
       events.on("revived", title());
       return true;
     } finally {
+      onPurpose = false;
       // In mute mode the room stays shut out between clues.
       if (control == Control.PAUSE) mute.unmute();
     }
@@ -423,6 +631,7 @@ public final class ClipEngine {
       cue.problem = "player-gone";
       return cue;
     }
+    if (routeChanged) adaptToRoute();
     expectPlaying = false;
     closeGate();
     try {
@@ -465,7 +674,7 @@ public final class ClipEngine {
         // A real song. Park it at the very start, still shut out; in mute mode it
         // keeps running silently, which also keeps its start buffered.
         controls.seekTo(0);
-        waitFor(() -> position() < 400, 2500);
+        waitFor(() -> position() < 1000, 2500);
         if (control == Control.MUTE) {
           ensurePlaying();
         } else {
@@ -489,6 +698,15 @@ public final class ClipEngine {
   private void adBreak(Cue cue) throws InterruptedException {
     cue.adBreaks++;
     events.on("ad-break", title());
+    onPurpose = true;
+    try {
+      playAdBreak();
+    } finally {
+      onPurpose = false;
+    }
+  }
+
+  private void playAdBreak() throws InterruptedException {
     if (control == Control.MUTE) {
       ensurePlaying();
       mute.unmute();
@@ -517,6 +735,7 @@ public final class ClipEngine {
       clip.problem = "player-gone";
       return clip;
     }
+    if (routeChanged) adaptToRoute();
     if (!cuedTitle.isEmpty() && !title().equals(cuedTitle)) {
       // Something moved the player off the cued song; playing this would give the wrong answer.
       clip.problem = "cue-lost";
@@ -524,7 +743,9 @@ public final class ClipEngine {
     }
     interruption = null;
     controls.seekTo(0);
-    waitFor(() -> position() < 350, 2500);
+    // Back at the start. Amazon reports its position ~0.6s ahead, so a
+    // stricter test never passes for it and cost every Amazon clue 2.5s.
+    waitFor(() -> position() < 1000, 2500);
     clip.leadMs = tailMs();
     long stopAt = clipMs - clip.leadMs;
 
@@ -547,6 +768,12 @@ public final class ClipEngine {
           clip.problem = "interrupted:" + interruption;
           break;
         }
+        if (routeChanged) {
+          // The speaker went or came mid-clue: the room heard part of it, or
+          // heard it from the wrong place. Stop, and let the host play it again.
+          clip.problem = "interrupted:speaker-changed";
+          break;
+        }
         long pausedAt = selfPausedAt;
         if (pausedAt > 0 && now - pausedAt > PAUSE_GIVES_UP_MS) {
           clip.problem = "interrupted:player-paused";
@@ -556,13 +783,19 @@ public final class ClipEngine {
           clip.problem = "never-finished";
           break;
         }
+        if (clip.firstSoundAt < 0 && meter != null && now - clip.openAt > NO_SOUND_MS) {
+          // The player says it's playing and nothing comes out: VLC looping a
+          // broken file on repeat-one did this. Let the host cue another song.
+          clip.problem = "no-sound";
+          break;
+        }
         // The clue starts with the first note, not the tap: a slow start or a
         // silent lead-in costs the room nothing.
         if (clip.firstSoundAt < 0) {
           if (meter == null) {
             if (playing() && position() > 0) clip.firstSoundAt = now;
           } else {
-            long first = meter.firstSoundSince(clip.openAt);
+            long first = meter.firstSustainedSince(clip.openAt, 100);
             if (first > 0) clip.firstSoundAt = first;
           }
           if (clip.firstSoundAt < 0) continue;
@@ -605,6 +838,10 @@ public final class ClipEngine {
   public void release() {
     try {
       player.unregisterCallback(watcher);
+      audio.unregisterAudioDeviceCallback(routeWatcher);
+      context.unregisterReceiver(volumeGuard);
+      watching = false;
+      link.stop();
       if (modeListener != null) audio.removeOnModeChangedListener(modeListener);
       // Mute-gating left the player running silently; giving the sound back
       // first would play the room whatever comes next.
