@@ -1,13 +1,11 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { NAME_MAX, cleanName, normaliseCode } from '@/game/rules'
 import { LADDER, POINTS_WRONG } from '@/game/rules'
 import { SITE_DESCRIPTION, SITE_NAME, SITE_URL } from '@/lib/site'
 import { readIdentity, writeIdentity } from '@/lib/useRoom'
-import { usingOwnClientId } from '@/lib/spotify'
 
 /** Rich-result data for the one page that is actually meant to be found. */
 const STRUCTURED_DATA = {
@@ -36,11 +34,9 @@ export default function Landing() {
   const [busy, setBusy] = useState<'host' | 'join' | null>(null)
   const [error, setError] = useState<string | null>(null)
 
-  // Read after mount: both live in localStorage, which the server render cannot see.
-  const [ownApp, setOwnApp] = useState(false)
+  // Read after mount: it lives in localStorage, which the server render cannot see.
   useEffect(() => {
     setName(readIdentity().name)
-    setOwnApp(usingOwnClientId())
   }, [])
 
   const remember = () => {
@@ -127,24 +123,6 @@ export default function Landing() {
         <button type="button" className="btn btn--hot btn--big btn--wide" onClick={startRoom} disabled={busy !== null}>
           {busy === 'host' ? 'Opening…' : 'Start a room'}
         </button>
-        {/*
-          A host does not know they need their own Spotify app until Spotify
-          refuses them mid-party. Say so here, where there is time to fix it.
-        */}
-        <p className="muted tiny" style={{ textAlign: 'center' }}>
-          {ownApp ? (
-            <>
-              Playing through your own Spotify app.{' '}
-              <Link href="/setup" style={{ color: 'var(--volt)' }}>Change it</Link>
-            </>
-          ) : (
-            <>
-              Hosting? Spotify lets this site play for only a handful of accounts, so you’ll most likely need{' '}
-              <Link href="/setup" style={{ color: 'var(--volt)', whiteSpace: 'nowrap' }}>your own Spotify app</Link>
-              {' '}— two minutes, best done before the party.
-            </>
-          )}
-        </p>
 
         <div className="row" style={{ gap: '0.75rem' }}>
           <span className="grow" style={{ height: 2, background: 'var(--ink-3)' }} />

@@ -1,6 +1,5 @@
 'use client'
 
-import Link from 'next/link'
 import { beginLogin, getClientId, logout, usingOwnClientId } from '@/lib/spotify'
 import type { SpotifyUser } from '@/lib/spotify'
 import type { PlayerState } from '@/lib/useSpotify'
@@ -34,12 +33,9 @@ export function SpotifyGate({ spotify }: Props) {
     return (
       <div className="panel stack">
         <p className="eyebrow">Spotify isn’t set up yet</p>
-        <p>The music plays through Spotify, so this needs an app to authenticate against.</p>
-        <Link className="btn btn--go" style={{ alignSelf: 'flex-start' }} href="/setup">
-          Set it up — about two minutes
-        </Link>
+        <p>The music plays through Spotify, so this needs an app to authenticate against, and this site has none.</p>
         <p className="muted tiny">
-          Self-hosting? Set <code>NEXT_PUBLIC_SPOTIFY_CLIENT_ID</code> instead and every host is covered.
+          Self-hosting? Set <code>NEXT_PUBLIC_SPOTIFY_CLIENT_ID</code> and every host is covered.
         </p>
       </div>
     )
@@ -59,12 +55,7 @@ export function SpotifyGate({ spotify }: Props) {
           Link Spotify
         </button>
         <p className="muted tiny">
-          Premium is required to stream — that&rsquo;s Spotify&rsquo;s rule, not ours.{' '}
-          {!usingOwnClientId() && (
-            <>
-              Hitting a limit, or want your own quota? <Link href="/setup" style={{ color: 'var(--volt)' }}>use your own Spotify app</Link>.
-            </>
-          )}
+          Premium is required to stream — that&rsquo;s Spotify&rsquo;s rule, not ours.
         </p>
       </div>
     )
@@ -76,13 +67,10 @@ export function SpotifyGate({ spotify }: Props) {
         <p className="notice">
           Spotify let <strong>{spotify.user?.name ?? 'this account'}</strong> log in but won&rsquo;t serve it:
           {usingOwnClientId()
-            ? ' it isn’t the owner of the app you set up, and isn’t on that app’s user list.'
-            : ' this site’s Spotify app has a handful of seats and this account isn’t in one.'}
+            ? ' it isn’t the owner of the app you set up, and isn’t on that app’s user list in the Spotify developer dashboard.'
+            : ' this site’s Spotify app has a handful of seats and this account isn’t in one. Ask whoever runs the site to add it.'}
         </p>
         <div className="row" style={{ gap: '0.5rem' }}>
-          <Link className="btn btn--go" href="/setup">
-            {usingOwnClientId() ? 'Check your app' : 'Use your own app — two minutes'}
-          </Link>
           <button type="button" className="btn btn--ghost" onClick={() => { logout(); location.reload() }}>
             Use a different account
           </button>

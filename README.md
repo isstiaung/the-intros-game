@@ -179,6 +179,10 @@ organisations, requiring a registered business, a launched service, **250k
 monthly active users** and commercial viability. A hobby party game does not
 qualify, and there is no route that makes it qualify.
 
+> **`/setup` is switched off for now.** It answers 404 and nothing links to it;
+> the page's code is kept for when it comes back. Hosts on a browser that already
+> saved their own client ID keep using it. What follows describes the page as built.
+
 **`/setup` is how anyone gets past that.** A host points the app at their own
 Spotify app and the allowlist becomes theirs rather than the deployment
 owner's, since everyone is the exempt owner of their own app. It is two taps

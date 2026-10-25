@@ -462,8 +462,8 @@ export async function getMe(): Promise<SpotifyUser | typeof NOT_REGISTERED | nul
   const res = await authorised('/me')
   if (!res) return null
   // The login itself goes through for an unlisted account; this is the first
-  // call that refuses. Naming it sends the host to /setup instead of round
-  // and round through "link again".
+  // call that refuses. Naming it tells the host they have no seat, instead of
+  // sending them round and round through "link again".
   if (res.status === 403) return NOT_REGISTERED
   if (!res.ok) throw new SpotifyError('unreachable', res.status)
   const me = (await res.json()) as { id: string; display_name: string | null; product: string; country: string }
