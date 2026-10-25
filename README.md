@@ -224,7 +224,7 @@ squarely within its own terms.
 
 ## How it's built
 
-- **Next.js 15** (App Router) on **Cloudflare Workers**, via `@opennextjs/cloudflare`
+- **Next.js 16** (App Router) on **Cloudflare Workers**, via `@opennextjs/cloudflare`
 - One **Durable Object per room code** — the ephemeral shared state and the
   WebSocket hub. No database; a room evicts itself after six to seven idle hours
 - **localStorage** holds player identity and the Spotify link, so a refresh, a
