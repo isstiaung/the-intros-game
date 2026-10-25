@@ -2,7 +2,8 @@ package com.isstiaung.intros.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -70,7 +71,7 @@ fun MusicScreen(hub: Hub, view: RoomView, music: MusicStatus) {
                         .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
                         .background(if (on) Sun else Ink3, RoundedCornerShape(10.dp))
                         .border(2.dp, if (on) Ink else Ink3, RoundedCornerShape(10.dp))
-                        .clickable { hub.host.say("setRoundCount") { put("count", n) } }
+                        .selectable(selected = on, role = Role.RadioButton) { hub.host.say("setRoundCount") { put("count", n) } }
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     contentAlignment = Alignment.Center,
                 ) { Text("$n", style = TextStyle(fontFamily = BungeeFont, fontSize = 15.sp, color = if (on) Ink else Bone)) }

@@ -2,6 +2,7 @@ package com.isstiaung.intros
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.util.AtomicFile
 import com.isstiaung.intros.room.IdentityMessage
 import com.isstiaung.intros.room.Night
 import com.isstiaung.intros.room.Peer
@@ -30,6 +31,25 @@ import java.util.concurrent.Executors
  * room, the host's own seat in it, and the conductor that plays the music.
  * One per process; the activity comes and goes around it.
  */
+/** Writes the whole file or leaves the old one: AtomicFile syncs before it swaps them. */
+internal fun writeAtomically(file: AtomicFile, text: String) {
+    val out = file.startWrite()
+    try {
+        out.write(text.toByteArray())
+        file.finishWrite(out)
+    } catch (t: Throwable) {
+        file.failWrite(out)
+        throw t
+    }
+}
+
+/** A file that wouldn't read, copied aside with the time, for rescuing by hand. */
+internal fun keepAside(file: File) {
+    runCatching {
+        if (file.length() > 0) file.copyTo(File(file.parentFile, "${file.name}.bad-${System.currentTimeMillis()}"), overwrite = true)
+    }
+}
+
 class Hub(context: Context) {
     private val app = context.applicationContext
     private val prefs = app.getSharedPreferences("hub", Context.MODE_PRIVATE)
@@ -55,7 +75,9 @@ class Hub(context: Context) {
             log = { android.util.Log.i("Room", it) },
             onNight = ::keepNight,
         )
-        room.restore()
+        // A save that won't read (a write cut off by a flat battery) is kept
+        // aside rather than overwritten by the fresh room that replaces it.
+        if (!room.restore()) keepAside(File(app.filesDir, "room.json"))
         host = HostPeer(this)
         conductor = Conductor(app, this)
         // The host's own screen takes (or takes back) the host's seat. It runs in
@@ -68,6 +90,9 @@ class Hub(context: Context) {
         }
     }
 
+    /** Showing made-up rooms (debug builds): taps mustn't reach the real room, the music or the prefs. */
+    @Volatile var demoing = false
+
     private val _hostPlays = MutableStateFlow(prefs.getBoolean("hostPlays", true))
 
     /**
@@ -78,6 +103,7 @@ class Hub(context: Context) {
     val hostPlays: StateFlow<Boolean> = _hostPlays
 
     fun setHostPlays(on: Boolean) {
+        if (demoing) return
         prefs.edit().putBoolean("hostPlays", on).apply()
         _hostPlays.value = on
     }
@@ -86,8 +112,21 @@ class Hub(context: Context) {
     val hostName: String get() = prefs.getString("hostName", null) ?: "Host"
 
     fun renameHost(name: String) {
+        if (demoing) return
         prefs.edit().putString("hostName", name).apply()
         roomThread.execute { room.renameHost(name) }
+    }
+
+    /**
+     * A game out of the history for good. If it's the one still going, the
+     * room lets go of its songs too, so carrying on can't bring it back.
+     */
+    fun forgetGame(id: String) {
+        if (demoing) return
+        roomThread.execute {
+            history.forget(id)
+            room.forgetNight(id)
+        }
     }
 
     /** A game ended: into the history, with a quizmaster off the board, as the finished screen showed it. */
@@ -102,13 +141,11 @@ class Hub(context: Context) {
         prefs.edit().putString("hostId", id).putString("hostSecret", secret).commit()
     }
 
-    private class FileStore(private val file: File) : RoomStore {
-        override fun load(): String? = runCatching { file.readText() }.getOrNull()
-        override fun save(json: String) {
-            val tmp = File(file.parentFile, file.name + ".tmp")
-            tmp.writeText(json)
-            tmp.renameTo(file)
-        }
+    /** The room's save, written whole or not at all, even if the phone dies mid-write. */
+    private class FileStore(file: File) : RoomStore {
+        private val atomic = AtomicFile(file)
+        override fun load(): String? = runCatching { String(atomic.readFully()) }.getOrNull()
+        override fun save(json: String) = writeAtomically(atomic, json)
     }
 
     companion object {
@@ -148,6 +185,7 @@ class HostPeer(private val hub: Hub) : Peer {
     override fun close(code: Int, reason: String) = Unit
 
     fun say(message: JsonObject) {
+        if (hub.demoing) return
         hub.roomThread.execute {
             // A fault in one message must not end the party: say so, and carry on.
             runCatching { hub.room.receive(this, message.toString()) }

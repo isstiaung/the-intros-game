@@ -10,6 +10,12 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,12 +38,19 @@ fun IntrosApp(hub: Hub, demoName: String? = null) {
     val view = demo?.view ?: liveView
     val music = demo?.music ?: liveMusic
     val hostPlays = demo?.hostPlays ?: liveHostPlays
-    var stopOpen by remember(demoName) { mutableStateOf(demo?.stopOpen ?: false) }
-    var settings by remember { mutableStateOf(false) }
-    var history by remember(demoName) { mutableStateOf(demoName == "history") }
+    // Saveable, so turning the phone doesn't close what the host had open.
+    var stopOpen by rememberSaveable(demoName) { mutableStateOf(demo?.stopOpen ?: false) }
+    var settings by rememberSaveable { mutableStateOf(false) }
+    var history by rememberSaveable(demoName) { mutableStateOf(demoName == "history") }
+    val scores = remember(demoName) { ScoreMemory() }
+    val scroll = rememberScrollState()
+    // Just after the screen changes, taps are ignored for a moment: the second
+    // tap of a double tap landed on whatever the new screen had put there.
+    var settling by remember { mutableStateOf(false) }
     val liveGames by hub.history.games.collectAsState()
     val games = demo?.games ?: liveGames
     IntrosTheme {
+        CompositionLocalProvider(LocalScoreMemory provides scores) {
         Box(Modifier.fillMaxSize().backdrop()) {
             val v = view
             if (v == null) {
@@ -51,11 +64,19 @@ fun IntrosApp(hub: Hub, demoName: String? = null) {
                 lastPhase = phaseKey
                 stopOpen = false
             }
+            BackHandler(enabled = stopOpen) { stopOpen = false }
+            // Each screen opens at its top: a new round opened at the reveal's scroll, its clock half off.
+            LaunchedEffect("$phaseKey:$settings:$history") {
+                scroll.scrollTo(0)
+                settling = true
+                delay(400)
+                settling = false
+            }
             Column(
                 Modifier
                     .fillMaxSize()
                     .safeDrawingPadding()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scroll)
                     .padding(horizontal = 16.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
@@ -71,7 +92,7 @@ fun IntrosApp(hub: Hub, demoName: String? = null) {
                 }
                 if (history) {
                     Wordmark(size = 40.sp)
-                    HistoryScreen(games, onForget = { if (demo == null) hub.history.forget(it) }, onDone = { history = false })
+                    HistoryScreen(games, onForget = { hub.forgetGame(it) }, onDone = { history = false })
                     return@Column
                 }
                 Header(v, music, stopOpen, onStop = { stopOpen = !stopOpen }, onSettings = { settings = true }, onHistory = { history = true })
@@ -86,6 +107,16 @@ fun IntrosApp(hub: Hub, demoName: String? = null) {
                 }
             }
             if (v.phase == Phase.FINISHED) Confetti(v.phase)
+            if (settling) {
+                Box(
+                    Modifier.fillMaxSize().pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                        }
+                    },
+                )
+            }
+        }
         }
     }
 }

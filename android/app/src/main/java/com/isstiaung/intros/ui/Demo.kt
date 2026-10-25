@@ -19,7 +19,7 @@ import com.isstiaung.intros.room.pointsAtStage
 /**
  * Made-up rooms for checking the screens by eye, on a debug build only:
  * `adb shell am start -n com.isstiaung.intros/.MainActivity --es demo round-playing`.
- * Nothing here touches the real room or the music.
+ * Taps do nothing while one shows (Hub.demoing): not the real room, the music or the prefs.
  */
 data class Demo(
     val view: RoomView,

@@ -481,4 +481,62 @@ class RoomTest {
         assertEquals(listOf("Song 0"), again.state.played.map { it.name })
         assertEquals(room.state.nightId, again.state.nightId)
     }
+
+    @Test fun `a forgotten game stays forgotten when it carries on`() {
+        val host = oneGame("Dave")
+        host.say("""{"t":"award","playerId":"${idOf("Dave")}"}""")
+        host.say("""{"t":"endGame"}""")
+        val first = nights.single().id
+        room.forgetNight(first)
+        host.say("""{"t":"backToGenre"}""")
+        playOn(host, first = 1)
+        host.say("""{"t":"reveal"}""")
+        host.say("""{"t":"endGame"}""")
+        val later = nights.last()
+        assertNotEquals(first, later.id)
+        assertEquals(listOf("Song 1"), later.songs.map { it.name })
+        // Back to the lobby doesn't bring the first back either.
+        host.say("""{"t":"restart"}""")
+        assertTrue(nights.none { it.id == first && it.songs.size > 1 })
+    }
+
+    @Test fun `a song left with wrong guesses on it is kept as skipped, one without isn't`() {
+        val host = oneGame("Dave")
+        host.say("""{"t":"dock","playerId":"${idOf("Dave")}"}""")
+        host.say("""{"t":"next","index":0}""")
+        room.queueTrack(song(1))
+        host.say("""{"t":"next","index":1}""")
+        room.queueTrack(song(2))
+        host.say("""{"t":"award","playerId":"${idOf("Dave")}"}""")
+        host.say("""{"t":"endGame"}""")
+        val songs = nights.single().songs
+        assertEquals(listOf("Song 0", "Song 2"), songs.map { it.name })
+        assertTrue(songs[0].skipped)
+        assertEquals(mapOf("Dave" to 1), songs[0].misses)
+        assertFalse(songs[1].skipped)
+        // The board and the songs agree: −5 + 15.
+        assertEquals(10, nights.single().players.single { it.name == "Dave" }.score)
+    }
+
+    @Test fun `stopping mid-song keeps that song's wrong guesses`() {
+        val host = oneGame("Dave")
+        host.say("""{"t":"dock","playerId":"${idOf("Dave")}"}""")
+        host.say("""{"t":"endGame"}""")
+        assertTrue(nights.single().songs.single().skipped)
+    }
+
+    @Test fun `a cue from a game already left can't end the next one`() {
+        val host = oneGame("Dave")
+        host.say("""{"t":"next","index":0}""")
+        host.say("""{"t":"backToGenre"}""")
+        // The old cue reports late, while the host is picking music again.
+        room.endQueue()
+        assertFalse(room.state.queueEnded)
+        playOn(host, first = 3)
+        assertEquals(Phase.ROUND, room.state.phase)
+        // A second Play after the first song is up changes nothing.
+        host.say("""{"t":"start"}""")
+        assertEquals(Phase.ROUND, room.state.phase)
+        assertEquals(listOf("t3"), room.state.queue.map { it.id })
+    }
 }

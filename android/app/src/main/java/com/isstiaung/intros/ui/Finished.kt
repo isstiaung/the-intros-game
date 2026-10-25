@@ -1,5 +1,6 @@
 package com.isstiaung.intros.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
@@ -34,6 +35,7 @@ import kotlin.math.sin
 fun FinishedScreen(hub: Hub, view: RoomView, hostPlays: Boolean) {
     val board = view.board(hostPlays)
     var wiping by remember { mutableStateOf(false) }
+    BackHandler(enabled = wiping) { wiping = false }
     Panel(Modifier.enter()) {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Eyebrow("That’s the lot")

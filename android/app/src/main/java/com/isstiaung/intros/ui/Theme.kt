@@ -197,7 +197,7 @@ enum class Tone { PLAIN, GO, HOT, GOLD }
 
 /** The web's .pill: a small rounded label in Space Mono capitals. */
 @Composable
-fun Pill(text: String, tone: Tone = Tone.PLAIN, modifier: Modifier = Modifier) {
+fun Pill(text: String, tone: Tone = Tone.PLAIN, modifier: Modifier = Modifier, maxLines: Int = 1) {
     val (bg, fg) = when (tone) {
         Tone.PLAIN -> Ink3 to Bone
         Tone.GO -> Volt to Ink
@@ -208,7 +208,7 @@ fun Pill(text: String, tone: Tone = Tone.PLAIN, modifier: Modifier = Modifier) {
         text.uppercase(),
         modifier.background(bg, RoundedCornerShape(50)).padding(horizontal = 12.dp, vertical = 5.dp),
         style = TextStyle(fontFamily = MonoFont, fontSize = 11.sp, letterSpacing = 0.14.em, color = fg),
-        maxLines = 1,
+        maxLines = maxLines,
     )
 }
 
@@ -299,6 +299,8 @@ fun Field(
     modifier: Modifier = Modifier,
     onDone: () -> Unit = {},
     enabled: Boolean = true,
+    /** When the field loses focus: tapping elsewhere is as good as Done. */
+    onBlur: () -> Unit = {},
 ) {
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(14.dp)
@@ -313,7 +315,10 @@ fun Field(
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Done),
         keyboardActions = KeyboardActions(onDone = { onDone() }),
         modifier = modifier
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged {
+                if (focused && !it.isFocused) onBlur()
+                focused = it.isFocused
+            }
             .background(Ink, shape)
             .border(3.dp, if (focused) Volt else Ink3, shape)
             .padding(horizontal = 18.dp, vertical = 14.dp),

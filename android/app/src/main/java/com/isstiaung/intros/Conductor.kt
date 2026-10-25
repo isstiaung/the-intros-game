@@ -30,6 +30,8 @@ data class MusicStatus(
     val adEndsAt: Long? = null,
     /** The whole song is playing for the room at the reveal. */
     val playingWhole: Boolean = false,
+    /** The player takes a seek; without one, Skip intro can't start a clue later. */
+    val canSeek: Boolean = true,
     /** Something went wrong that the host should know about, in words. */
     val problem: String? = null,
 )
@@ -69,6 +71,14 @@ class Conductor(private val context: Context, private val hub: Hub) {
     @Volatile private var wholeWanted = false
     /** Songs cued this game, for their ids. */
     private var cued = 0
+    /**
+     * Bumped whenever the game is left (lobby, music step, finish). A cue
+     * started before then reports nothing: its song or its failure belongs to
+     * a game that's over. On the room's thread.
+     */
+    @Volatile private var gameEpoch = 0
+    /** The song playing whole at the reveal, to notice when the player moves past it. */
+    @Volatile private var wholeTitle: String? = null
 
     init {
         // A game that died holding the phone's mute gives the sound back, once
@@ -76,6 +86,7 @@ class Conductor(private val context: Context, private val hub: Hub) {
         // screen it unmuted a browser game mid-way whenever the phone turned.
         engineThread.execute { MuteGuard(context).recover() }
         engineThread.scheduleWithFixedDelay({ tend() }, 10, 10, TimeUnit.SECONDS)
+        engineThread.scheduleWithFixedDelay({ watchWhole() }, 1, 1, TimeUnit.SECONDS)
     }
 
     private val prefs = context.getSharedPreferences("conductor", Context.MODE_PRIVATE)
@@ -85,6 +96,7 @@ class Conductor(private val context: Context, private val hub: Hub) {
 
     /** Plays the game through this player from now on. */
     fun attach(player: MediaController) {
+        if (hub.demoing) return
         prefs.edit().putString("player", player.packageName).apply()
         engineThread.execute {
             engine?.release()
@@ -97,7 +109,7 @@ class Conductor(private val context: Context, private val hub: Hub) {
             }
             engine = e
             routeLatencyMs = ClipEngine.routeLatencyMs().coerceAtLeast(0)
-            _status.value = MusicStatus(player = e.appName())
+            _status.value = MusicStatus(player = e.appName(), canSeek = e.canSeek())
             // Pick the game up wherever the room is: a restored one may be waiting for a song.
             hub.roomThread.execute {
                 lastWant = null
@@ -110,8 +122,11 @@ class Conductor(private val context: Context, private val hub: Hub) {
 
     /** Lets go of the player and gives the phone its sound back. */
     fun detach(forget: Boolean = true) {
+        if (hub.demoing) return
         // "Change" means pick another app; letting go for other reasons keeps it.
         if (forget) prefs.edit().remove("player").apply()
+        // A clue cut off here must stop the room's clock too, or it runs out unheard.
+        if (hub.host.view.value?.round?.clip?.status == ClipStatus.PLAYING) hub.host.say("pause")
         wantedGen++
         engine?.stop()
         engineThread.execute {
@@ -130,6 +145,14 @@ class Conductor(private val context: Context, private val hub: Hub) {
     /** The room changed. Called on the room's thread with the host's view, for every change. */
     fun onView(view: RoomView) {
         val inGame = view.phase == Phase.LOADING || view.phase == Phase.ROUND || view.phase == Phase.REVEAL
+        if (!inGame) gameEpoch++
+        // The whole song ends before the engine lets go of the player: let go
+        // first, and a browser's mute was put back after it, with nothing left
+        // to lift it.
+        if (view.phase != Phase.REVEAL && (wholeWanted || _status.value.playingWhole)) {
+            wholeWanted = false
+            engineThread.execute { stopWholeNow() }
+        }
         engineThread.execute { setArmed(inGame) }
 
         val round = view.round
@@ -143,19 +166,17 @@ class Conductor(private val context: Context, private val hub: Hub) {
             if (want != null) engineThread.execute { playClip(gen) }
         }
 
-        if (view.phase != Phase.REVEAL && (wholeWanted || _status.value.playingWhole)) {
-            wholeWanted = false
-            engineThread.execute { stopWholeNow() }
-        }
-
         if (view.phase == Phase.LOADING && !cueing) {
             cueing = true
-            engineThread.execute { cue() }
+            val epoch = gameEpoch
+            engineThread.execute { cue(epoch) }
         }
         if (view.phase == Phase.LOBBY || view.phase == Phase.GENRE) {
             cued = 0
             hub.artwork.clear()
         }
+        // Scores wiped, a new night: the last one's songs may come round again.
+        if (view.phase == Phase.LOBBY) engineThread.execute { engine?.forgetPlayed() }
     }
 
     /** Takes hold of the player for a game, or lets go of it after one. On the engine thread. */
@@ -181,12 +202,14 @@ class Conductor(private val context: Context, private val hub: Hub) {
         val clip = round.clip
         if (clip.status != ClipStatus.PLAYING) return
         if (!MediaAccess.granted(context)) {
+            if (gen == wantedGen) hub.host.say("pause")
             lostAccess()
             return
         }
         // The player must still be on this round's song, or the reveal would name the wrong one.
+        // Carrying on too: after the app came back, the player may have moved on.
         val track = view.track
-        if (track != null && clip.elapsedMs == 0L && cleanTitle(e.currentTitle()) != track.name) {
+        if (track != null && cleanTitle(e.currentTitle()) != track.name) {
             if (gen == wantedGen) hub.host.say("pause")
             _status.value = _status.value.copy(problem = clipProblem("cue-lost"))
             return
@@ -231,14 +254,17 @@ class Conductor(private val context: Context, private val hub: Hub) {
      * start. Both happen on the room's thread, in order, so a "waiting for a
      * song" update can't slip in between and cue a second song.
      */
-    private fun settle(outcome: () -> Unit) {
-        hub.roomThread.execute {
-            runCatching(outcome).onFailure { android.util.Log.e("Conductor", "settling a cue failed", it) }
-            cueing = false
+    private fun cue(epoch: Int) {
+        fun settle(outcome: () -> Unit) {
+            hub.roomThread.execute {
+                val current = epoch == gameEpoch
+                if (current) runCatching(outcome).onFailure { android.util.Log.e("Conductor", "settling a cue failed", it) }
+                cueing = false
+                // A cue for a game since left says nothing. If the next game is
+                // already waiting for its first song, cue that now.
+                if (!current) hub.host.view.value?.let { onView(it) }
+            }
         }
-    }
-
-    private fun cue() {
         val e = engine
         if (e == null) {
             // No music app yet: a game restored after the app was killed waits
@@ -247,6 +273,7 @@ class Conductor(private val context: Context, private val hub: Hub) {
             return
         }
         if (!MediaAccess.granted(context)) {
+            // Waits here; tend() tries again once access is back.
             lostAccess()
             settle { }
             return
@@ -268,6 +295,8 @@ class Conductor(private val context: Context, private val hub: Hub) {
                     artwork = if (song.artwork != null) id else null,
                     year = song.year.ifEmpty { null },
                 )
+                // Read again with each song: an ad, say, offers no seek while it plays.
+                _status.value = _status.value.copy(canSeek = e.canSeek())
                 settle { hub.room.queueTrack(track) }
             } else {
                 val words = cueProblem(cue.problem)
@@ -276,7 +305,7 @@ class Conductor(private val context: Context, private val hub: Hub) {
                     "playlist-ended", "all-played" -> settle { hub.room.endQueue() }
                     else -> settle { hub.room.cueFailed(words) }
                 }
-                _status.value = _status.value.copy(problem = words)
+                if (epoch == gameEpoch) _status.value = _status.value.copy(problem = words)
             }
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
@@ -291,15 +320,20 @@ class Conductor(private val context: Context, private val hub: Hub) {
 
     /** The whole song for the room at the reveal, or stop it. */
     fun toggleWhole() {
+        if (hub.demoing) return
         wholeWanted = !(wholeWanted || _status.value.playingWhole)
         val start = wholeWanted
         engineThread.execute {
-            val e = engine ?: return@execute
+            val e = engine
             if (!start) {
                 stopWholeNow()
-            } else if (wholeWanted && hub.host.view.value?.phase == Phase.REVEAL) {
+            } else if (e != null && wholeWanted && hub.host.view.value?.phase == Phase.REVEAL) {
                 e.playWhole()
+                wholeTitle = e.title()
                 _status.value = _status.value.copy(playingWhole = true)
+            } else {
+                // Nothing to play it on, or the reveal's gone: the next tap is a Play again, not a Stop.
+                wholeWanted = false
             }
         }
     }
@@ -307,12 +341,37 @@ class Conductor(private val context: Context, private val hub: Hub) {
     private fun stopWholeNow() {
         if (!_status.value.playingWhole) return
         engine?.stopWhole()
+        wholeTitle = null
         _status.value = _status.value.copy(playingWhole = false)
+    }
+
+    /**
+     * The whole song at the reveal ran out. The next song mustn't play on out
+     * loud; an ad after it plays out, as ever, and is heard to its end before
+     * the next song is cued.
+     */
+    private fun watchWhole() {
+        val e = engine ?: return
+        val title = wholeTitle ?: return
+        if (!_status.value.playingWhole || runCatching { e.title() }.getOrDefault(title) == title) return
+        if (runCatching { e.isAd() }.getOrDefault(false)) {
+            wholeTitle = null
+            wholeWanted = false
+            _status.value = _status.value.copy(playingWhole = false)
+        } else {
+            wholeWanted = false
+            runCatching { stopWholeNow() }
+        }
     }
 
     /** Between clues: keeps a paused player's session alive and the cued song at its start. */
     private fun tend() {
         val e = engine ?: return
+        // A game left waiting for a song while access was gone: try again once it's back.
+        if (!cueing && hub.host.view.value?.phase == Phase.LOADING && MediaAccess.granted(context)) {
+            hub.roomThread.execute { hub.host.view.value?.let { onView(it) } }
+            return
+        }
         if (!armed || playingGen >= 0 || cueing || _status.value.playingWhole) return
         if (!MediaAccess.granted(context)) {
             lostAccess()
@@ -348,6 +407,7 @@ class Conductor(private val context: Context, private val hub: Hub) {
         problem == "player-gone" -> "The music app closed. Open it, press play, then come back."
         problem == "interrupted:call" -> "A call came in. Play the clue again when you're ready."
         problem == "interrupted:speaker-changed" -> "The speaker changed. Play the clue again."
+        problem == "interrupted:player-gone" -> "The music app closed. Open it, press play, then come back."
         problem.startsWith("interrupted") -> "Something else took the sound. Play the clue again."
         else -> "The clue didn't play properly. Try it again."
     }

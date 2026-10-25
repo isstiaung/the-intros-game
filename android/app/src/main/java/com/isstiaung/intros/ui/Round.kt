@@ -23,6 +23,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -73,7 +75,7 @@ fun Rung(
         BasicText(
             text,
             style = TextStyle(fontFamily = MonoFont, fontSize = 12.sp, color = if (current) Ink else Dim, textAlign = TextAlign.Center),
-            maxLines = 1,
+            maxLines = if ('\n' in text) 2 else 1,
             autoSize = TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = 12.sp, stepSize = 0.5.sp),
         )
     }
@@ -87,16 +89,27 @@ fun Rung(
 fun RoundScreen(hub: Hub, view: RoomView, music: MusicStatus, hostPlays: Boolean) {
     val round = view.round ?: return
     val clip = round.clip
-    val now = frameClock()
     val playing = clip.status == ClipStatus.PLAYING
     val ended = clip.status == ClipStatus.ENDED
-    // A double tap on Play must not play and pause: the second tap of a quick pair is ignored.
+    // The second tap of a quick pair is ignored, on any of the round's buttons.
+    // A double tap played and paused, jumped two rungs (the redrawn button asks
+    // for the next one), or skipped ten seconds of intro.
     val lastTap = remember { longArrayOf(0L) }
+    val once = { action: () -> Unit ->
+        val t = System.currentTimeMillis()
+        if (t - lastTap[0] > 450) {
+            lastTap[0] = t
+            action()
+        }
+    }
+    // At a large font size, or on a narrow phone, "30s · 2" won't fit a fifth of the row on one line.
+    val tallRungs = LocalDensity.current.fontScale > 1.15f || LocalConfiguration.current.screenWidthDp < 340
 
     key(round.index) {
         Panel(Modifier.enter(round.index)) {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                RecordClock(clip, now, Modifier.fillMaxWidth(0.66f))
+                // Its own frame clock, so only the record redraws every frame.
+                RecordClock(clip, if (playing) frameClock() else System.currentTimeMillis(), Modifier.fillMaxWidth(0.66f))
             }
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Eyebrow("Worth right now")
@@ -109,7 +122,7 @@ fun RoundScreen(hub: Hub, view: RoomView, music: MusicStatus, hostPlays: Boolean
             // Every rung the same width, all on one line, so the next one's always where the eye expects.
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 LADDER.forEachIndexed { i, r ->
-                    val label = "${r.ms / 1000}s · ${r.points}"
+                    val label = if (tallRungs) "${r.ms / 1000}s\n${r.points}" else "${r.ms / 1000}s · ${r.points}"
                     val cell = Modifier.weight(1f)
                     when {
                         i == round.stage -> Rung(label, cell, current = true, pad = 3.dp)
@@ -117,21 +130,17 @@ fun RoundScreen(hub: Hub, view: RoomView, music: MusicStatus, hostPlays: Boolean
                         // Jump straight to a longer clue. Forward only: dropping back
                         // would raise the prize after the room had heard more.
                         else -> Rung(label, cell, dashed = true, pad = 3.dp) {
-                            if (i == round.stage + 1) hub.host.say("extend") { put("from", round.stage) }
-                            else hub.host.say("setStage") { put("stage", i) }
+                            once {
+                                if (i == round.stage + 1) hub.host.say("extend") { put("from", round.stage) }
+                                else hub.host.say("setStage") { put("stage", i) }
+                            }
                         }
                     }
                 }
             }
 
             // Two by two, in columns: no button moves when Play turns to Pause.
-            val tap = {
-                val t = System.currentTimeMillis()
-                if (t - lastTap[0] > 350) {
-                    lastTap[0] = t
-                    if (playing) hub.host.say("pause") else hub.host.say("play") { put("awaitSound", true) }
-                }
-            }
+            val tap = { once { if (playing) hub.host.say("pause") else hub.host.say("play") { put("awaitSound", true) } } }
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Halves {
                     Btn(
@@ -146,20 +155,20 @@ fun RoundScreen(hub: Hub, view: RoomView, music: MusicStatus, hostPlays: Boolean
                         enabled = !ended,
                         tight = true,
                     )
-                    Btn("↻ Again", { hub.host.say("replay") }, it, tight = true)
+                    Btn("↻ Again", { once { hub.host.say("replay") } }, it, tight = true)
                 }
                 Halves {
                     if (isLastRung(round.stage)) {
                         Btn("No more clue", {}, it, kind = Kind.GOLD, enabled = false, tight = true)
                     } else {
                         val next = LADDER[round.stage + 1]
-                        Btn("Give them ${next.ms / 1000}s", { hub.host.say("extend") { put("from", round.stage) } }, it, kind = Kind.GOLD, tight = true)
+                        Btn("Give them ${next.ms / 1000}s", { once { hub.host.say("extend") { put("from", round.stage) } } }, it, kind = Kind.GOLD, tight = true)
                     }
-                    Btn("Nobody got it", { hub.host.say("reveal") }, it, kind = Kind.GHOST, tight = true)
+                    Btn("Nobody got it", { once { hub.host.say("reveal") } }, it, kind = Kind.GHOST, tight = true)
                 }
             }
 
-            SkipIntro(hub, round.skipMs)
+            SkipIntro(hub, round.skipMs, music.canSeek, once)
 
             if (music.adBreak != null) AdBreak(music.adEndsAt, "The clue follows it.")
             music.problem?.let { problem ->
@@ -225,20 +234,31 @@ private fun Halves(content: @Composable (Modifier) -> Unit) {
  * columns; From the top waits, dimmed, until there's something to undo.
  */
 @Composable
-private fun SkipIntro(hub: Hub, skipMs: Long) {
+private fun SkipIntro(hub: Hub, skipMs: Long, canSeek: Boolean, once: (() -> Unit) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Halves {
-            Btn("Skip intro +5s", { hub.host.say("skipIntro") }, it, kind = Kind.GHOST, small = true, tight = true)
             Btn(
-                "From the top",
-                { hub.host.say("skipIntro") { put("reset", true) } },
+                "Skip intro +5s",
+                { once { hub.host.say("skipIntro") } },
                 it,
                 kind = Kind.GHOST,
                 small = true,
                 tight = true,
-                enabled = skipMs > 0,
+                enabled = canSeek,
+            )
+            Btn(
+                "From the top",
+                { once { hub.host.say("skipIntro") { put("reset", true) } } },
+                it,
+                kind = Kind.GHOST,
+                small = true,
+                tight = true,
+                enabled = canSeek && skipMs > 0,
             )
         }
-        if (skipMs > 0) Text("Each clue starts ${skipMs / 1000}s into the song.", style = Tiny)
+        when {
+            !canSeek -> Text("This music app can't jump into a song, so every clue starts at the top.", style = Tiny)
+            skipMs > 0 -> Text("Each clue starts ${skipMs / 1000}s into the song.", style = Tiny)
+        }
     }
 }

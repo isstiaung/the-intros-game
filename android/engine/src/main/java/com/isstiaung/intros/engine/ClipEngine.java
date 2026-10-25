@@ -749,10 +749,13 @@ public final class ClipEngine {
     }
     if (routeChanged) adaptToRoute();
     expectPlaying = false;
-    closeGate();
+    // An ad already on is heard out below, never muted or paused first.
+    if (!isAd()) closeGate();
     try {
       for (int attempt = 0; attempt < 6 && !cue.ok && cue.problem.isEmpty(); attempt++) {
         if (isAd()) {
+          // A break can run to several ads in a row: they don't use up the tries.
+          if (cue.adBreaks < 20) attempt--;
           adBreak(cue);
           // The song after an ad starts out loud before the gate can shut: the
           // room has heard its opening, so it can't be a clue. Skip it.
@@ -842,7 +845,7 @@ public final class ClipEngine {
         events.on("ad-left", Long.toString(left));
       }
       return false;
-    }, 120_000);
+    }, 600_000);
     long over = SystemClock.elapsedRealtime();
     closeGate();
     events.on("ad-break-over", (over - start) + "ms"
@@ -902,11 +905,17 @@ public final class ClipEngine {
     // Where the clue starts in the song. A resume goes back to where the last
     // stop left it: under the mute a browser tab ran on, and a long-break
     // nudge parks the song at the start, so "wherever it is now" was wrong.
-    long target = fromMs > 0 && stoppedAtPositionMs >= 0 ? stoppedAtPositionMs : Math.max(0, startAtMs);
-    controls.seekTo(target);
-    // Amazon reports its position ~0.6s ahead, so a stricter test never passes
-    // for it and cost every Amazon clue 2.5s.
-    waitFor(() -> Math.abs(position() - target) < 1000, 2500);
+    long wanted0 = fromMs > 0 && stoppedAtPositionMs >= 0 ? stoppedAtPositionMs : Math.max(0, startAtMs);
+    // Never so far in that the clue would run off the end into the next song:
+    // a player takes a seek past the end as a skip.
+    long length = durationMs();
+    long target = length > 0 ? Math.min(wanted0, Math.max(0, length - clipMs - 2000)) : wanted0;
+    if (canSeek()) {
+      controls.seekTo(target);
+      // Amazon reports its position ~0.6s ahead, so a stricter test never passes
+      // for it and cost every Amazon clue 2.5s.
+      waitFor(() -> Math.abs(position() - target) < 1000, 2500);
+    }
     clip.leadMs = tailMs();
     long stopAt = clipMs - clip.leadMs;
 
@@ -934,6 +943,7 @@ public final class ClipEngine {
     try {
       long counted = Math.max(0, fromMs);
       long last = clip.openAt;
+      long lastLookAt = clip.openAt;
       boolean wasStalled = false;
       while (counted < stopAt) {
         Thread.sleep(10);
@@ -943,6 +953,17 @@ public final class ClipEngine {
         if (stopRequested || (wanted != null && !wanted.getAsBoolean())) {
           clip.problem = "stopped";
           break;
+        }
+        if (now - lastLookAt >= 250) {
+          lastLookAt = now;
+          // The song ran out, or something moved the player on: whatever is
+          // playing now isn't the answer, so the room mustn't hear it as one.
+          if (!cuedTitle.isEmpty() && !title().equals(cuedTitle)) {
+            clip.problem = "cue-lost";
+            break;
+          }
+          // Before Android 12 there's no word when a call comes: ask.
+          if (android.os.Build.VERSION.SDK_INT < 31 && inCallMode()) interruption = "call";
         }
         if (interruption != null) {
           clip.problem = "interrupted:" + interruption;
@@ -1018,7 +1039,9 @@ public final class ClipEngine {
       if (wait > 0) Thread.sleep(wait);
       for (long[] b : meter.burstsBetween(clip.closeAt - 100, clip.closeAt + 1500)) {
         if (b[0] <= clip.closeAt + 50) {
-          learnTail(Math.max(0, b[1] - clip.closeAt));
+          // Sound still going at the end of the window is something else (a
+          // ringtone, another app), not the clue running on.
+          if (b[1] < clip.closeAt + 1200) learnTail(Math.max(0, b[1] - clip.closeAt));
           break;
         }
       }
@@ -1115,6 +1138,27 @@ public final class ClipEngine {
     PlaybackState s = player.getPlaybackState();
     boolean locked = s != null && !can(PlaybackState.ACTION_SKIP_TO_NEXT) && !can(PlaybackState.ACTION_SEEK_TO);
     return locked && duration > 0 && duration <= 65_000;
+  }
+
+  /** Whether the player takes a seek: Again, Skip intro and Carry on need one. */
+  public boolean canSeek() {
+    return can(PlaybackState.ACTION_SEEK_TO);
+  }
+
+  /** The current item's length, or 0 if the player doesn't say. */
+  private long durationMs() {
+    MediaMetadata md = player.getMetadata();
+    return md == null ? 0 : Math.max(0, md.getLong(MediaMetadata.METADATA_KEY_DURATION));
+  }
+
+  private boolean inCallMode() {
+    int mode = audio.getMode();
+    return mode == AudioManager.MODE_RINGTONE || mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION;
+  }
+
+  /** A new night: songs from the last one may be clues again. */
+  public void forgetPlayed() {
+    played.clear();
   }
 
   /**

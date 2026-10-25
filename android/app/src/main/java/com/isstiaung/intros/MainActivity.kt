@@ -19,10 +19,13 @@ class MainActivity : ComponentActivity() {
     private fun readDemo(intent: Intent?) {
         val debuggable = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
         demoName.value = if (debuggable) intent?.getStringExtra("demo") else null
+        Hub.get(this).demoing = demoName.value != null
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        // Kept as the activity's own, so turning the phone doesn't bring back an older one.
+        setIntent(intent)
         readDemo(intent)
     }
 
@@ -40,7 +43,13 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             hub.host.view.collect { view ->
                 val inGame = view?.phase in setOf(Phase.LOADING, Phase.ROUND, Phase.REVEAL)
-                setShowWhenLocked(inGame)
+                if (android.os.Build.VERSION.SDK_INT >= 27) {
+                    setShowWhenLocked(inGame)
+                } else {
+                    @Suppress("DEPRECATION")
+                    if (inGame) window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED)
+                    else window.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED)
+                }
                 if (inGame) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }

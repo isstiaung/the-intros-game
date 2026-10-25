@@ -97,11 +97,14 @@ class Room(
     private val docked = HashMap<String, Long>()
     private val lock = Any()
 
-    /** The room as last saved, if it was this game's. */
-    fun restore() = synchronized(lock) {
-        val saved = store?.load() ?: return@synchronized
-        val restored = runCatching { stateJson.decodeFromString(RoomState.serializer(), saved) }.getOrNull() ?: return@synchronized
-        if (restored.code != state.code) return@synchronized
+    /**
+     * The room as last saved, if it was this game's. False when there was a
+     * save but it couldn't be read, so the caller can keep it aside.
+     */
+    fun restore(): Boolean = synchronized(lock) {
+        val saved = store?.load()?.takeIf { it.isNotBlank() } ?: return@synchronized true
+        val restored = runCatching { stateJson.decodeFromString(RoomState.serializer(), saved) }.getOrNull() ?: return@synchronized false
+        if (restored.code != state.code) return@synchronized true
         // Nobody is connected to a room that has just come back, and a clue
         // that was playing stopped when the app did.
         for (p in restored.players) p.connected = false
@@ -113,6 +116,7 @@ class Room(
             }
         }
         state = restored
+        true
     }
 
     fun connect(peer: Peer) = synchronized(lock) { peers.add(peer) }
@@ -194,6 +198,8 @@ class Room(
     /** The playlist has run out: the game ends after the songs already cued. */
     fun endQueue() = change {
         val s = state
+        // A report from a game already left behind says nothing about this one.
+        if (s.phase != Phase.LOADING && s.phase != Phase.ROUND && s.phase != Phase.REVEAL) return@change
         s.queueEnded = true
         val waiting = s.pendingIndex
         if (s.phase == Phase.LOADING && waiting != null && waiting >= s.queue.size) {
@@ -497,7 +503,9 @@ class Room(
                 s.roundCount = clampRounds(msg.num("count"))
             }
             "start" -> {
-                if (s.chosenGenre == null) return
+                // Not mid-game: a second Play landing after the first song is up
+                // would clear the queue under it.
+                if (s.chosenGenre == null || s.phase == Phase.LOADING || s.phase == Phase.ROUND || s.phase == Phase.REVEAL) return
                 // The phone now cues the first song; show everyone that.
                 s.phase = Phase.LOADING
                 s.error = null
@@ -649,6 +657,7 @@ class Room(
                 // `index` is the song being left, so a double-tap cannot skip one unheard.
                 val round = s.round ?: return
                 if (msg.containsKey("index") && msg.num("index") != round.index.toDouble()) return
+                recordUnrevealed()
                 val next = round.index + 1
                 val last = if (s.queueEnded) minOf(s.queue.size, s.roundCount) else s.roundCount
                 when {
@@ -670,11 +679,13 @@ class Room(
             }
             "backToGenre" -> {
                 // Abandon this music but keep the night going: same players, same scores.
+                recordUnrevealed()
                 s.phase = Phase.GENRE
                 clearMusic()
             }
             "endGame" -> {
                 // Stop short and crown whoever is ahead.
+                recordUnrevealed()
                 s.phase = Phase.FINISHED
                 s.round = null
                 s.pendingIndex = null
@@ -682,6 +693,7 @@ class Room(
             "restart" -> {
                 // A game left for the lobby mid-way still happened: it's kept as it
                 // stood. One that finished was kept when it did.
+                recordUnrevealed()
                 if (s.phase != Phase.FINISHED) keepNight(endedAt = s.played.lastOrNull()?.at ?: clock())
                 s.played.clear()
                 s.nightId = null
@@ -734,8 +746,30 @@ class Room(
         }
     }
 
-    /** The song just revealed, into this game's history. */
-    private fun recordSong() {
+    /**
+     * A song left without its answer, into the history, if anyone guessed
+     * wrong on it: their points stand on the board, so the history must show why.
+     */
+    private fun recordUnrevealed() {
+        val round = state.round ?: return
+        if (state.phase == Phase.ROUND && round.misses.values.any { it > 0 }) recordSong(skipped = true)
+    }
+
+    /**
+     * Forgotten from the history: if it's the game still going, its songs so
+     * far go too, so finishing it later can't bring it back. Anything after
+     * starts a new game in the history.
+     */
+    fun forgetNight(id: String) = change {
+        val s = state
+        if (s.nightId != id) return@change
+        s.played.clear()
+        s.nightId = null
+        s.nightStartedAt = null
+    }
+
+    /** The song just revealed, or left, into this game's history. */
+    private fun recordSong(skipped: Boolean = false) {
         val s = state
         val round = s.round ?: return
         val track = s.queue.getOrNull(round.index) ?: return
@@ -755,6 +789,7 @@ class Room(
             clueMs = clipMsAtStage(round.stage),
             misses = round.misses.mapNotNull { (id, n) -> nameOf(id)?.let { it to n } }.toMap(),
             at = clock(),
+            skipped = skipped,
         )
     }
 

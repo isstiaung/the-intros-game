@@ -38,6 +38,11 @@ data class PlayedSong(
     /** Wrong guesses, by name. */
     val misses: Map<String, Int> = emptyMap(),
     val at: Long,
+    /**
+     * Left without its answer (skipped, or the game stopped mid-song). Kept
+     * only when someone guessed wrong, since those points stand on the board.
+     */
+    val skipped: Boolean = false,
 )
 
 /** The board a game ended on, for its headline: the same rule as the finished screen. */

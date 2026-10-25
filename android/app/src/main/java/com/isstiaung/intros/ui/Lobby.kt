@@ -10,7 +10,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -28,9 +28,12 @@ import kotlinx.serialization.json.putJsonArray
 /** Who's playing tonight, then on to the music. */
 @Composable
 fun LobbyScreen(hub: Hub, view: RoomView, hostPlays: Boolean) {
-    var name by remember { mutableStateOf("") }
+    var name by rememberSaveable { mutableStateOf("") }
     val me = view.players.find { it.id == view.hostId }
-    var myName by remember(me?.name) { mutableStateOf(me?.name?.takeIf { it != "Host" } ?: "") }
+    var myName by rememberSaveable(me?.name) { mutableStateOf(me?.name?.takeIf { it != "Host" } ?: "") }
+    // Saved on Done, on tapping away, and on the way to the music: a name typed
+    // and left was "Host" on the board and in History.
+    val saveMyName = { if (myName.isNotBlank() && myName.trim() != me?.name) hub.renameHost(myName.trim()) }
     val full = view.players.size >= MAX_PLAYERS
     val wanted = cleanName(name)
     val twin = view.players.find { wanted.isNotEmpty() && sameName(it.name, wanted) }
@@ -51,7 +54,8 @@ fun LobbyScreen(hub: Hub, view: RoomView, hostPlays: Boolean) {
                 onChange = { myName = it.take(NAME_MAX * 4) },
                 placeholder = "Your name",
                 modifier = Modifier.fillMaxWidth(),
-                onDone = { if (myName.isNotBlank()) hub.renameHost(myName.trim()) },
+                onDone = saveMyName,
+                onBlur = saveMyName,
             )
         }
         Text(
@@ -71,7 +75,12 @@ fun LobbyScreen(hub: Hub, view: RoomView, hostPlays: Boolean) {
             Field(
                 value = name,
                 onChange = { name = it.take(NAME_MAX * 4) },
-                placeholder = if (full) "That’s the lot — 12 is the limit" else "Add a name",
+                // A quizmaster takes a seat without a tab, so their limit reads one less.
+                placeholder = when {
+                    !full -> "Add a name"
+                    hostPlays -> "That’s the lot — 12 is the limit"
+                    else -> "That’s the lot — 11 and you"
+                },
                 modifier = Modifier.weight(1f),
                 onDone = add,
                 enabled = !full,
@@ -89,5 +98,8 @@ fun LobbyScreen(hub: Hub, view: RoomView, hostPlays: Boolean) {
             )
         }
     }
-    Btn("Pick the music", { hub.host.say("nominateGenres") { putJsonArray("options") {} } }, Modifier.fillMaxWidth(), kind = Kind.HOT, big = true)
+    Btn("Pick the music", {
+        if (hostPlays) saveMyName()
+        hub.host.say("nominateGenres") { putJsonArray("options") {} }
+    }, Modifier.fillMaxWidth(), kind = Kind.HOT, big = true)
 }

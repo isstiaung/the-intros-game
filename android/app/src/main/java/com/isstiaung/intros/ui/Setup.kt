@@ -73,6 +73,22 @@ fun SetupScreen(hub: Hub, onDone: (() -> Unit)? = null) {
     }
     val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { mic = it }
     val askNotes = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { notes = it }
+    // After two no's Android stops asking, and Allow did nothing: from then on
+    // it opens Intros's own settings page, where the switch is.
+    val ask = { permission: String, launcher: androidx.activity.result.ActivityResultLauncher<String> ->
+        val asked = context.getSharedPreferences("setup", Context.MODE_PRIVATE)
+        val activity = context as? android.app.Activity
+        if (asked.getBoolean(permission, false) && activity != null &&
+            !androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(activity, permission)
+        ) {
+            context.startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", context.packageName, null)),
+            )
+        } else {
+            asked.edit().putBoolean(permission, true).apply()
+            launcher.launch(permission)
+        }
+    }
     val lockScreenClear = remember(tick) { lockScreenMediaHidden(context) == true }
 
     var players by remember { mutableStateOf(emptyList<MediaController>()) }
@@ -102,7 +118,7 @@ fun SetupScreen(hub: Hub, onDone: (() -> Unit)? = null) {
             context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         }
         Step(2, mic, "Time clues by ear", "Intros listens to your phone's own sound to start each clue on its first note. Nothing is recorded or kept.") {
-            askMic.launch(Manifest.permission.RECORD_AUDIO)
+            ask(Manifest.permission.RECORD_AUDIO, askMic)
         }
         Step(
             3,
@@ -113,7 +129,7 @@ fun SetupScreen(hub: Hub, onDone: (() -> Unit)? = null) {
         ) { context.startActivity(mediaSettings(context)) }
         if (Build.VERSION.SDK_INT >= 33) {
             Step(4, notes, "Keep going with the screen off", "A game shows a notification while it runs, so your phone can lock without stopping the music.") {
-                askNotes.launch(Manifest.permission.POST_NOTIFICATIONS)
+                ask(Manifest.permission.POST_NOTIFICATIONS, askNotes)
             }
         }
     }

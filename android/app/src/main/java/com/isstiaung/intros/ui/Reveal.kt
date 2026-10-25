@@ -54,7 +54,7 @@ fun RevealScreen(hub: Hub, view: RoomView, music: MusicStatus, hostPlays: Boolea
                     Text(it, style = Tiny)
                 }
             }
-            if (winner != null) Pill("${winner.name} takes ${round.awarded ?: 0}", Tone.GO) else Pill("Nobody got it")
+            if (winner != null) Pill("${winner.name} takes ${round.awarded ?: 0}", Tone.GO, maxLines = 3) else Pill("Nobody got it")
             Btn(if (music.playingWhole) "❚❚ Stop the song" else "▶ Play the song", { hub.conductor.toggleWhole() }, kind = Kind.GO)
         }
     }

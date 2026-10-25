@@ -84,13 +84,27 @@ fun AnswerHint(track: Track) {
             },
             style = Tiny,
         )
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (shown < letters) Rung("+ Letter", dashed = true) { shown++ }
-            if (!artist) Rung("Artist", dashed = true) { artist = true }
-            if (shown < letters || !artist) Rung("Everything", dashed = true) {
-                shown = letters
-                artist = true
+        // The buttons stay where they are, dimmed once used up: one that vanished
+        // slid the next under a finger, and a double tap on Artist gave away everything.
+        val lastTap = remember { longArrayOf(0L) }
+        val once = { action: () -> Unit ->
+            val t = System.currentTimeMillis()
+            if (t - lastTap[0] > 450) {
+                lastTap[0] = t
+                action()
             }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val moreLetters = shown < letters
+            val all = !moreLetters && artist
+            Rung("+ Letter", done = !moreLetters, dashed = moreLetters, onClick = if (moreLetters) ({ once { shown++ } }) else null)
+            Rung("Artist", done = artist, dashed = !artist, onClick = if (!artist) ({ once { artist = true } }) else null)
+            Rung("Everything", done = all, dashed = !all, onClick = if (!all) ({
+                once {
+                    shown = letters
+                    artist = true
+                }
+            }) else null)
         }
     }
 }

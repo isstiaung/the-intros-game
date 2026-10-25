@@ -13,6 +13,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -52,7 +53,12 @@ fun HistoryScreen(games: List<Night>, onForget: (String) -> Unit, onDone: () -> 
             style = Muted,
         )
     }
-    for (game in games) key(game.id) { GameCard(game) { onForget(game.id) } }
+    // Thirty at a time: years of games all at once took a while to draw.
+    var showing by remember { mutableIntStateOf(PAGE) }
+    for (game in games.take(showing)) key(game.id) { GameCard(game) { onForget(game.id) } }
+    if (games.size > showing) {
+        Btn("Show ${minOf(PAGE, games.size - showing)} older", { showing += PAGE }, Modifier.fillMaxWidth(), kind = Kind.GHOST)
+    }
     Btn("Done", onDone, Modifier.fillMaxWidth(), kind = Kind.GO, big = true)
 }
 
@@ -85,6 +91,7 @@ private fun GameCard(game: Night, onForget: () -> Unit) {
         Scoreboard(
             game.players.mapIndexed { i, p -> Player(if (p.host) HOST else "$i", p.name, p.score, claimed = true, connected = true) },
             HOST,
+            chips = false,
         )
         if (open) {
             Column(Modifier.enter(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -135,6 +142,8 @@ private fun SongRow(n: Int, song: PlayedSong) {
         }
     }
 }
+
+private const val PAGE = 30
 
 /** The host's tab in a kept game, starred. */
 private const val HOST = "host"
