@@ -1,0 +1,66 @@
+package com.isstiaung.intros.ui
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.isstiaung.intros.Hub
+import com.isstiaung.intros.MusicStatus
+import com.isstiaung.intros.room.RoomView
+import kotlinx.serialization.json.put
+
+/** The answer, as the web reveals it: the card lands, then on to the next song. */
+@Composable
+fun RevealScreen(hub: Hub, view: RoomView, music: MusicStatus, hostPlays: Boolean) {
+    val round = view.round ?: return
+    val track = view.track ?: return
+    val winner = view.players.find { it.id == round.winnerId }
+    val art = track.artwork?.let { hub.artwork[it] }
+    // Long titles step down, as the web's data-length does, so the card never jumps a size.
+    val titleSize = when {
+        track.name.length > 60 -> 18.sp
+        track.name.length > 32 -> 22.sp
+        else -> 28.sp
+    }
+
+    key(round.index) {
+        Panel(Modifier.slam(round.index)) {
+            art?.let {
+                val shape = RoundedCornerShape(14.dp)
+                Image(
+                    it.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(110.dp).hardShadow(6.dp, shape, androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f)).clip(shape).border(3.dp, Ink, shape),
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Eyebrow("It was")
+                Text(track.name.uppercase(), style = TextStyle(fontFamily = BungeeFont, fontSize = titleSize, lineHeight = titleSize * 1.05f, color = Bone))
+                Text(track.artist, style = TextStyle(fontFamily = GroteskFont, fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Sun))
+                listOfNotNull(track.album.ifEmpty { null }, track.year).joinToString(" · ").takeIf { it.isNotEmpty() }?.let {
+                    Text(it, style = Tiny)
+                }
+            }
+            if (winner != null) Pill("${winner.name} takes ${round.awarded ?: 0}", Tone.GO) else Pill("Nobody got it")
+            Btn(if (music.playingWhole) "❚❚ Stop the song" else "▶ Play the song", { hub.conductor.toggleWhole() }, kind = Kind.GO)
+        }
+    }
+    Btn("Next song", { hub.host.say("next") { put("index", round.index) } }, Modifier.fillMaxWidth(), kind = Kind.HOT, big = true)
+    Panel {
+        Eyebrow("Scores")
+        Scoreboard(view.board(hostPlays), view.hostId)
+    }
+}

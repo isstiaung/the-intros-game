@@ -1,0 +1,81 @@
+package com.isstiaung.intros.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.isstiaung.intros.Hub
+import com.isstiaung.intros.room.Phase
+
+/** The host's screen, whatever the room is doing: the header, then the phase. */
+@Composable
+fun IntrosApp(hub: Hub, demoName: String? = null) {
+    val liveView by hub.host.view.collectAsState()
+    val liveMusic by hub.conductor.status.collectAsState()
+    val liveHostPlays by hub.hostPlays.collectAsState()
+    // A debug build can show a made-up room instead, to check the screens by eye.
+    val demo = demoName?.let { demo(it) }
+    val view = demo?.view ?: liveView
+    val music = demo?.music ?: liveMusic
+    val hostPlays = demo?.hostPlays ?: liveHostPlays
+    var stopOpen by remember(demoName) { mutableStateOf(demo?.stopOpen ?: false) }
+    var settings by remember { mutableStateOf(false) }
+    IntrosTheme {
+        Box(Modifier.fillMaxSize().backdrop()) {
+            val v = view
+            if (v == null) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Wordmark(size = 40.sp) }
+                return@Box
+            }
+            // The Stop menu closes by itself whenever the game moves on.
+            val phaseKey = "${v.phase}:${v.round?.index}"
+            var lastPhase by remember(demoName) { mutableStateOf(phaseKey) }
+            if (phaseKey != lastPhase) {
+                lastPhase = phaseKey
+                stopOpen = false
+            }
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .safeDrawingPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                // No music app yet: pick one. A game restored after the app was
+                // killed carries on from here once it's picked.
+                if (demoName == "settings" || music.player == null || settings) {
+                    Wordmark(size = 40.sp)
+                    SetupScreen(hub, onDone = if (music.player != null || demoName == "settings") ({ settings = false }) else null)
+                    return@Column
+                }
+                Header(v, music, stopOpen, onStop = { stopOpen = !stopOpen }, onSettings = { settings = true })
+                if (stopOpen) StopMenu(hub) { stopOpen = false }
+                when (v.phase) {
+                    Phase.LOBBY -> LobbyScreen(hub, v, hostPlays)
+                    Phase.GENRE -> MusicScreen(hub, v, music)
+                    Phase.LOADING -> LoadingScreen(v, music)
+                    Phase.ROUND -> RoundScreen(hub, v, music, hostPlays)
+                    Phase.REVEAL -> RevealScreen(hub, v, music, hostPlays)
+                    Phase.FINISHED -> FinishedScreen(hub, v, hostPlays)
+                }
+            }
+            if (v.phase == Phase.FINISHED) Confetti(v.phase)
+        }
+    }
+}
+
+private val Int.sp get() = androidx.compose.ui.unit.TextUnit(this.toFloat(), androidx.compose.ui.unit.TextUnitType.Sp)

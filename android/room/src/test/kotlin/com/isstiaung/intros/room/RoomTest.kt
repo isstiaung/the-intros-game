@@ -1,0 +1,384 @@
+package com.isstiaung.intros.room
+
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RoomTest {
+    private var now = 1_000_000L
+    private var ids = 0
+    private val saved = arrayOfNulls<String>(1)
+    private val store = object : RoomStore {
+        override fun load() = saved[0]
+        override fun save(json: String) { saved[0] = json }
+    }
+    private val room = Room("ABCD", clock = { now }, store = store, newId = { "p${++ids}" })
+
+    /** A connection that keeps everything it's sent. */
+    private inner class FakePeer : Peer {
+        val received = mutableListOf<JsonObject>()
+        var closedWith: Int? = null
+        override var session: Session? = null
+        override fun send(text: String) { received += wire.parseToJsonElement(text).jsonObject }
+        override fun close(code: Int, reason: String) { closedWith = code }
+        fun say(json: String) = room.receive(this, json)
+        fun last(t: String) = received.last { it["t"]!!.jsonPrimitive.content == t }
+        fun view(): RoomView = wire.decodeFromJsonElement(RoomView.serializer(), last("state")["view"]!!)
+        val id get() = session!!.playerId
+    }
+
+    private fun join(name: String, asHost: Boolean = false, id: String? = null, secret: String? = null): FakePeer {
+        val peer = FakePeer()
+        room.connect(peer)
+        val idPart = if (id == null) "null" else "\"$id\""
+        val secretPart = if (secret == null) "null" else "\"$secret\""
+        peer.say("""{"t":"hello","playerId":$idPart,"secret":$secretPart,"name":"$name","asHost":$asHost}""")
+        return peer
+    }
+
+    private fun song(n: Int) = Track("t$n", "device:$n", "Song $n", "Artist $n", "Album", null, null)
+
+    /** A host, in a round of the first song, with `mode` set. */
+    private fun inRound(mode: String = "buzzers"): FakePeer {
+        val host = join("Host", asHost = true)
+        host.say("""{"t":"setMode","mode":"$mode"}""")
+        host.say("""{"t":"chooseGenre","option":{"id":"device","label":"My playlist","emoji":"🎵"}}""")
+        host.say("""{"t":"start"}""")
+        room.queueTrack(song(0))
+        return host
+    }
+
+    @Test fun `the first to say hello as host gets the room`() {
+        val host = join("Host", asHost = true)
+        val identity = host.last("identity")
+        assertTrue(identity["isHost"]!!.jsonPrimitive.content.toBoolean())
+        assertEquals(host.id, host.view().hostId)
+        val guest = join("Dave", asHost = true)
+        assertFalse(guest.last("identity")["isHost"]!!.jsonPrimitive.content.toBoolean())
+    }
+
+    @Test fun `a seat is resumed by its secret, never by its id alone`() {
+        val host = join("Host", asHost = true)
+        val secret = host.last("identity")["secret"]!!.jsonPrimitive.content
+        room.disconnect(host)
+        val impostor = join("Mallory", id = host.id, secret = "guess")
+        assertNotEquals(host.id, impostor.id)
+        val back = join("Host", id = host.id, secret = secret)
+        assertEquals(host.id, back.id)
+        assertTrue(back.view().you.isHost)
+    }
+
+    @Test fun `a second Dave is turned away to pick another name`() {
+        join("Host", asHost = true)
+        join("Dave")
+        val twin = join("dave")
+        assertEquals(RoomClose.NAME_TAKEN, twin.closedWith)
+        assertEquals("name-taken", twin.last("error")["code"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun `a phone joining as a roster name sits straight down in it`() {
+        val host = join("Host", asHost = true)
+        host.say("""{"t":"addRoster","name":"Priya"}""")
+        val priyaSeat = room.state.players.single { it.name == "Priya" }.id
+        val phone = join("priya")
+        assertEquals(priyaSeat, phone.id)
+        assertTrue(room.state.players.single { it.id == priyaSeat }.claimed)
+    }
+
+    @Test fun `nameless joiners are numbered`() {
+        join("Host", asHost = true)
+        join("")
+        join("")
+        assertEquals(listOf("Host", "Player", "Player 2"), room.state.players.map { it.name })
+    }
+
+    @Test fun `guests can't send the host's messages`() {
+        val host = inRound()
+        val guest = join("Dave")
+        guest.say("""{"t":"reveal"}""")
+        guest.say("""{"t":"award","playerId":"${guest.id}"}""")
+        assertEquals(Phase.ROUND, room.state.phase)
+        assertEquals(0, room.state.players.single { it.id == guest.id }.score)
+        assertNotNull(host)
+    }
+
+    @Test fun `the round starts when the phone cues its song`() {
+        val host = join("Host", asHost = true)
+        host.say("""{"t":"chooseGenre","option":{"id":"device","label":"My playlist","emoji":"🎵"}}""")
+        host.say("""{"t":"start"}""")
+        assertEquals(Phase.LOADING, host.view().phase)
+        room.queueTrack(song(0))
+        val view = host.view()
+        assertEquals(Phase.ROUND, view.phase)
+        assertEquals("Song 0", view.track?.name)
+    }
+
+    @Test fun `players see the song only at the reveal`() {
+        val host = inRound()
+        val guest = join("Dave")
+        assertNull(guest.view().track)
+        host.say("""{"t":"reveal"}""")
+        assertEquals("Song 0", guest.view().revealed?.name)
+        assertEquals("Song 0", guest.view().track?.name)
+    }
+
+    @Test fun `the clock and the buzzers wait for the first note`() {
+        val host = inRound()
+        val guest = join("Dave")
+        host.say("""{"t":"play","awaitSound":true}""")
+        assertEquals(true, room.state.round!!.clip.starting)
+        now += 2_000
+        guest.say("""{"t":"buzz"}""")
+        assertTrue(room.state.round!!.buzzes.isEmpty())
+        assertEquals(0L, room.elapsedNow(room.state.round!!.clip))
+
+        host.say("""{"t":"clipStarted","index":0,"stage":0,"take":0}""")
+        assertNull(room.state.round!!.clip.starting)
+        now += 1_200
+        guest.say("""{"t":"buzz"}""")
+        val buzz = room.state.round!!.buzzes.single()
+        assertEquals(1_200L, buzz.atMs)
+        assertEquals(ClipStatus.PAUSED, room.state.round!!.clip.status)
+        assertEquals("Dave", guest.last("buzz")["name"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun `a right answer scores the rung and reveals, once`() {
+        val host = inRound()
+        val guest = join("Dave")
+        host.say("""{"t":"play"}""")
+        guest.say("""{"t":"buzz"}""")
+        host.say("""{"t":"judge","playerId":"${guest.id}","correct":true}""")
+        host.say("""{"t":"award","playerId":"${guest.id}"}""")
+        assertEquals(15, room.state.players.single { it.id == guest.id }.score)
+        assertEquals(Phase.REVEAL, room.state.phase)
+    }
+
+    @Test fun `a wrong guess costs five each time, and a double-tap only once`() {
+        val host = inRound("one-phone")
+        host.say("""{"t":"addRoster","name":"Dave"}""")
+        val dave = room.state.players.single { it.name == "Dave" }.id
+        host.say("""{"t":"dock","playerId":"$dave"}""")
+        now += 500
+        host.say("""{"t":"dock","playerId":"$dave"}""")
+        assertEquals(-5, room.state.players.single { it.id == dave }.score)
+        now += 1_300
+        host.say("""{"t":"dock","playerId":"$dave"}""")
+        assertEquals(-10, room.state.players.single { it.id == dave }.score)
+        assertEquals(2, room.state.round!!.misses[dave])
+        // And still free to take the song.
+        host.say("""{"t":"award","playerId":"$dave"}""")
+        assertEquals(5, room.state.players.single { it.id == dave }.score)
+    }
+
+    @Test fun `a report about an older take is ignored`() {
+        val host = inRound()
+        host.say("""{"t":"play","awaitSound":true}""")
+        host.say("""{"t":"replay"}""")
+        host.say("""{"t":"play","awaitSound":true}""")
+        host.say("""{"t":"clipEnded","index":0,"stage":0,"take":0}""")
+        assertEquals(ClipStatus.PLAYING, room.state.round!!.clip.status)
+        host.say("""{"t":"clipEnded","index":0,"stage":0,"take":1}""")
+        assertEquals(ClipStatus.ENDED, room.state.round!!.clip.status)
+    }
+
+    @Test fun `the ladder only climbs, one rung per tap`() {
+        val host = inRound()
+        host.say("""{"t":"extend","from":0}""")
+        host.say("""{"t":"extend","from":0}""")
+        assertEquals(1, room.state.round!!.stage)
+        host.say("""{"t":"setStage","stage":0}""")
+        assertEquals(1, room.state.round!!.stage)
+        host.say("""{"t":"setStage","stage":3}""")
+        assertEquals(3, room.state.round!!.stage)
+        assertEquals(15_000L, room.state.round!!.clip.limitMs)
+    }
+
+    @Test fun `a buzz after the clue ran out ends it instead`() {
+        val host = inRound()
+        val guest = join("Dave")
+        host.say("""{"t":"play"}""")
+        now += 3_100
+        guest.say("""{"t":"buzz"}""")
+        assertTrue(room.state.round!!.buzzes.isEmpty())
+        assertEquals(ClipStatus.ENDED, room.state.round!!.clip.status)
+    }
+
+    @Test fun `next waits for a song the phone hasn't cued yet, and stops when the playlist runs out`() {
+        val host = inRound()
+        host.say("""{"t":"next","index":0}""")
+        assertEquals(Phase.LOADING, room.state.phase)
+        host.say("""{"t":"next","index":0}""")
+        assertEquals(1, room.state.pendingIndex)
+        room.queueTrack(song(1))
+        assertEquals(1, room.state.round!!.index)
+        assertEquals(Phase.ROUND, room.state.phase)
+
+        room.endQueue()
+        assertEquals(2, host.view().totalRounds)
+        host.say("""{"t":"next","index":1}""")
+        assertEquals(Phase.FINISHED, room.state.phase)
+    }
+
+    @Test fun `a song cued during the reveal is ready for next`() {
+        val host = inRound()
+        host.say("""{"t":"reveal"}""")
+        room.queueTrack(song(1))
+        host.say("""{"t":"next","index":0}""")
+        assertEquals(Phase.ROUND, room.state.phase)
+        assertEquals("Song 1", host.view().track?.name)
+    }
+
+    @Test fun `a removed player is told and shut out`() {
+        val host = join("Host", asHost = true)
+        val guest = join("Dave")
+        host.say("""{"t":"removePlayer","playerId":"${guest.id}"}""")
+        assertEquals(RoomClose.REMOVED, guest.closedWith)
+        assertTrue(room.state.players.none { it.name == "Dave" })
+    }
+
+    @Test fun `a flood is heard for sixty messages, then dropped`() {
+        val host = join("Host", asHost = true)
+        repeat(100) { host.say("""{"t":"ping","sent":$it}""") }
+        assertEquals(59, host.received.count { it["t"]!!.jsonPrimitive.content == "pong" })
+        now += 1_000
+        host.say("""{"t":"ping","sent":1}""")
+        assertEquals(60, host.received.count { it["t"]!!.jsonPrimitive.content == "pong" })
+    }
+
+    @Test fun `views carry nulls the page tests for, and leave out what's optional`() {
+        val host = join("Host", asHost = true)
+        val view = host.last("state")["view"]!!.jsonObject
+        assertTrue(view.containsKey("track") && view["track"] is kotlinx.serialization.json.JsonNull)
+        assertTrue(view.containsKey("round") && view["round"] is kotlinx.serialization.json.JsonNull)
+        assertEquals(JsonPrimitive("one-phone"), view["mode"])
+        assertEquals(JsonPrimitive("lobby"), view["phase"])
+        val player = (view["players"] as kotlinx.serialization.json.JsonArray)[0].jsonObject
+        assertFalse(player.containsKey("roster"))
+
+        host.say("""{"t":"chooseGenre","option":{"id":"device","label":"My playlist","emoji":"🎵"}}""")
+        host.say("""{"t":"start"}""")
+        room.queueTrack(song(0))
+        val clip = host.last("state")["view"]!!.jsonObject["round"]!!.jsonObject["clip"]!!.jsonObject
+        assertFalse(clip.containsKey("starting"))
+        assertEquals(JsonPrimitive("cued"), clip["status"])
+    }
+
+    @Test fun `a room comes back as it was saved`() {
+        val host = inRound()
+        host.say("""{"t":"play"}""")
+        val again = Room("ABCD", clock = { now }, store = store)
+        again.restore()
+        assertEquals(Phase.ROUND, again.state.phase)
+        assertEquals("Song 0", again.state.queue.single().name)
+        assertTrue(again.state.players.none { it.connected })
+    }
+
+    @Test fun `the host's own screen takes back its seat without the secret`() {
+        val host = join("Host", asHost = true)
+        val hostId = host.id
+        room.disconnect(host)
+        val screen = FakePeer()
+        room.seatHost(screen)
+        assertEquals(hostId, screen.id)
+        assertTrue(screen.view().you.isHost)
+    }
+
+    @Test fun `the host's own name, already on the list, becomes the host's seat`() {
+        val screen = FakePeer()
+        room.seatHost(screen)
+        screen.say("""{"t":"addRoster","name":"Tarun"}""")
+        screen.say("""{"t":"addRoster","name":"Meera"}""")
+        room.renameHost("tarun")
+        assertEquals(listOf("tarun", "Meera"), room.state.players.map { it.name })
+        assertEquals(room.state.hostId, room.state.players[0].id)
+    }
+
+    @Test fun `a fresh room seats the host's screen as host`() {
+        val screen = FakePeer()
+        room.seatHost(screen)
+        assertTrue(screen.view().you.isHost)
+        assertEquals(1, room.state.players.size)
+    }
+
+    @Test fun `a cue failing mid-game ends it with the scores, not back at the start`() {
+        val host = inRound("one-phone")
+        host.say("""{"t":"next","index":0}""")
+        room.cueFailed("No skips left.")
+        assertEquals(Phase.FINISHED, room.state.phase)
+        assertEquals("No skips left.", room.state.error)
+        assertEquals(1, room.state.queue.size)
+    }
+
+    @Test fun `the song count is fixed once a game has songs`() {
+        val host = inRound("one-phone")
+        host.say("""{"t":"next","index":0}""")
+        host.say("""{"t":"setRoundCount","count":5}""")
+        assertEquals(ROUNDS_PER_GAME, room.state.roundCount)
+    }
+
+    @Test fun `skip intro moves the clue on, same rung and prize, misses kept`() {
+        val host = inRound("one-phone")
+        host.say("""{"t":"addRoster","name":"Dave"}""")
+        val dave = room.state.players.single { it.name == "Dave" }.id
+        host.say("""{"t":"dock","playerId":"$dave"}""")
+        host.say("""{"t":"play","awaitSound":true}""")
+        host.say("""{"t":"skipIntro"}""")
+        var round = room.state.round!!
+        assertEquals(5_000L, round.skipMs)
+        assertEquals(1, round.take)
+        assertEquals(0, round.stage)
+        assertEquals(ClipStatus.CUED, round.clip.status)
+        assertEquals(1, round.misses[dave])
+        host.say("""{"t":"skipIntro"}""")
+        host.say("""{"t":"extend","from":0}""")
+        round = room.state.round!!
+        assertEquals(10_000L, round.skipMs)
+        assertEquals(1, round.stage)
+        host.say("""{"t":"skipIntro","reset":true}""")
+        assertEquals(0L, room.state.round!!.skipMs)
+    }
+
+    @Test fun `carrying on waits for the music too`() {
+        val host = inRound()
+        host.say("""{"t":"play","awaitSound":true}""")
+        host.say("""{"t":"clipStarted","index":0,"stage":0,"take":0}""")
+        now += 1_000
+        host.say("""{"t":"pause"}""")
+        host.say("""{"t":"play","awaitSound":true}""")
+        assertEquals(true, room.state.round!!.clip.starting)
+        now += 500
+        assertEquals(1_000L, room.elapsedNow(room.state.round!!.clip))
+    }
+
+    @Test fun `judge takes correct as JavaScript would`() {
+        val host = inRound()
+        val guest = join("Dave")
+        host.say("""{"t":"play"}""")
+        guest.say("""{"t":"buzz"}""")
+        host.say("""{"t":"judge","playerId":"${guest.id}","correct":1}""")
+        assertEquals(15, room.state.players.single { it.id == guest.id }.score)
+    }
+
+    @Test fun `names keep whole emoji and stop at sixteen characters`() {
+        assertEquals("🎸🎸🎸", cleanName("  🎸🎸🎸  "))
+        assertEquals(16, cleanName("abcdefghijklmnopqrstuvwxyz").length)
+        assertEquals("Dave Smith", cleanName("Dave \t  Smith"))
+        assertEquals("Dave Smith", cleanName("\u00a0Dave\u3000Smith\u202f"))
+        assertTrue(sameName("Zoë", "ZOË"))
+    }
+
+    @Test fun `scores crown the top, or nobody`() {
+        val a = Player("a", "Dave", 10, true, true)
+        val b = Player("b", "Priya", 10, true, true)
+        assertEquals("Dave and Priya tie", winnerHeadline(listOf(a, b)))
+        assertEquals("Nobody wins", winnerHeadline(listOf(a.copy(score = 0))))
+    }
+}

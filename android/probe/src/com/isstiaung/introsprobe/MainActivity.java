@@ -103,7 +103,7 @@ public class MainActivity extends Activity {
     setContentView(scroll);
 
     // A run that died holding the phone's mute gets its sound back first thing.
-    if (new com.isstiaung.introsprobe.engine.MuteGuard(this).recover()) {
+    if (new com.isstiaung.intros.engine.MuteGuard(this).recover()) {
       log("RECOVERED a previous run died with the phone muted; sound restored");
     }
     // Re-created after the process died (a reinstall does this), Android hands
@@ -134,7 +134,7 @@ public class MainActivity extends Activity {
 
   /** The crash-safety test: take the mute, then die without letting go of it. */
   private void crashWhileMuted() {
-    new com.isstiaung.introsprobe.engine.MuteGuard(this).mute();
+    new com.isstiaung.intros.engine.MuteGuard(this).mute();
     log("CRASHTEST muted the phone; dying now");
     android.os.Process.killProcess(android.os.Process.myPid());
   }
@@ -160,26 +160,28 @@ public class MainActivity extends Activity {
       log("REPEAT set to " + repeatMode);
       Thread.sleep(500);
     }
-    com.isstiaung.introsprobe.engine.Meter m = new com.isstiaung.introsprobe.engine.Meter();
+    com.isstiaung.intros.engine.Meter m = new com.isstiaung.intros.engine.Meter();
     boolean metered = meterOn && m.start();
-    com.isstiaung.introsprobe.engine.ClipEngine.Control ctl = "pause".equals(controlName)
-        ? com.isstiaung.introsprobe.engine.ClipEngine.Control.PAUSE
+    com.isstiaung.intros.engine.ClipEngine.Control ctl = "pause".equals(controlName)
+        ? com.isstiaung.intros.engine.ClipEngine.Control.PAUSE
         : "mute".equals(controlName)
-            ? com.isstiaung.introsprobe.engine.ClipEngine.Control.MUTE
+            ? com.isstiaung.intros.engine.ClipEngine.Control.MUTE
             : null;  // the engine picks from the route, and again if the speaker changes
-    com.isstiaung.introsprobe.engine.ClipEngine e = new com.isstiaung.introsprobe.engine.ClipEngine(
+    com.isstiaung.intros.engine.ClipEngine e = new com.isstiaung.intros.engine.ClipEngine(
         this, c, this::find, metered ? m : null, ctl, (ev, detail) -> log("EVENT " + ev + " " + detail));
+    // The engine stands down between games; a probe game is a game.
+    e.setArmed(true);
     if (nudgeAfterMs > 0) e.nudgeAfterMs = nudgeAfterMs;
-    long route = com.isstiaung.introsprobe.engine.ClipEngine.routeLatencyMs();
+    long route = com.isstiaung.intros.engine.ClipEngine.routeLatencyMs();
     earRunning = earOn && ear.start(this);
     log(String.format(Locale.ROOT, "GAME %s metered=%b preload=%b revealMs=%d routeLatencyMs=%d ear=%s",
         e.describe(), metered, preload, revealMs, route, earRunning ? ear.source : "off"));
     startForegroundService(new Intent(this, ProbeService.class).putExtra("renewMs", renewMs));
     try {
-      com.isstiaung.introsprobe.engine.ClipEngine.Cue last = null;
+      com.isstiaung.intros.engine.ClipEngine.Cue last = null;
       for (int n = 1; n <= rounds; n++) {
         long revealStart = SystemClock.elapsedRealtime();
-        com.isstiaung.introsprobe.engine.ClipEngine.Cue cue = preload ? e.cueNext() : null;
+        com.isstiaung.intros.engine.ClipEngine.Cue cue = preload ? e.cueNext() : null;
         // The room argues over the answer; the host app tends the player meanwhile.
         long wait;
         while ((wait = revealStart + revealMs - SystemClock.elapsedRealtime()) > 0) {
@@ -202,7 +204,7 @@ public class MainActivity extends Activity {
         long leakMs = 0;
         for (long[] b : m.burstsBetween(cue.lastSkipAt, tapAt)) leakMs += b[1] - b[0] + 10;
         String leak = metered && cue.lastSkipAt > 0 ? " leakMs=" + leakMs : "";
-        com.isstiaung.introsprobe.engine.ClipEngine.Clip clip = e.play(clipMs);
+        com.isstiaung.intros.engine.ClipEngine.Clip clip = e.play(clipMs);
         if (!leak.isEmpty()) {
           StringBuilder at = new StringBuilder();
           java.text.SimpleDateFormat clock = new java.text.SimpleDateFormat("HH:mm:ss", Locale.ROOT);
@@ -229,8 +231,8 @@ public class MainActivity extends Activity {
     log("DONE pkg=" + pkg);
   }
 
-  private void logClip(String kind, int n, com.isstiaung.introsprobe.engine.ClipEngine.Cue cue,
-      com.isstiaung.introsprobe.engine.ClipEngine.Clip clip, long tapAt, com.isstiaung.introsprobe.engine.Meter m,
+  private void logClip(String kind, int n, com.isstiaung.intros.engine.ClipEngine.Cue cue,
+      com.isstiaung.intros.engine.ClipEngine.Clip clip, long tapAt, com.isstiaung.intros.engine.Meter m,
       boolean metered) throws InterruptedException {
     String heard = "meter=off";
     if (metered) {
@@ -264,7 +266,7 @@ public class MainActivity extends Activity {
   }
 
   /** Stands in for a phone call: takes the audio a second into the clue, gives it back shortly after. */
-  private void interruptSoon(com.isstiaung.introsprobe.engine.ClipEngine e) {
+  private void interruptSoon(com.isstiaung.intros.engine.ClipEngine e) {
     new Thread(() -> {
       try {
         long end = SystemClock.elapsedRealtime() + 10_000;

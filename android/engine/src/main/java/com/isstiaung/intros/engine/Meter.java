@@ -1,4 +1,4 @@
-package com.isstiaung.introsprobe.engine;
+package com.isstiaung.intros.engine;
 
 import android.media.audiofx.Visualizer;
 import android.os.SystemClock;
