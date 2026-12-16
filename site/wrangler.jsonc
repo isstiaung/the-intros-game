@@ -4,6 +4,10 @@
   "compatibility_date": "2026-12-01",
   // Static files only: no Worker code runs.
   "assets": { "directory": "public", "not_found_handling": "404-page" },
+  // Only the custom domain (attached in the dashboard) serves the site: no
+  // workers.dev address and no per-version preview addresses.
+  "workers_dev": false,
+  "preview_urls": false,
   // This Worker used to run the web game, whose rooms lived in a Durable
   // Object class. v1 created it; v2 deletes it and its stored rooms.
   "migrations": [
