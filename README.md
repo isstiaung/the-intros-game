@@ -79,6 +79,20 @@ To install, turn on USB debugging on the phone, plug it in and run:
 - `android/room`: the game rules and scoring, plain Kotlin with unit tests.
 - `android/probe`: the test app used to measure the engine on real phones.
 
+## The website
+
+`site/` is the landing page and its waitlist: static files in `site/public`,
+and a small Cloudflare Worker (`site/src/index.ts`) for the waitlist API,
+stored in D1 and guarded by Turnstile and a per-address rate limit. The list
+keeps an email address, which phone it is for and the date.
+
+```bash
+cd site
+npm install
+cp .dev.vars.example .dev.vars   # Turnstile's always-pass test secret
+npm run dev                      # http://127.0.0.1:8811, with a local database
+```
+
 ## History
 
 This started in August 2026 as a web game: the host's browser played clues

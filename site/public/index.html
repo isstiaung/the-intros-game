@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>The Intros Game · a party music quiz on one phone</title>
+  <meta name="description" content="A party music quiz on one Android phone. Name a song from its first three seconds for fifteen points; every extra second of clue is worth less.">
+  <meta name="theme-color" content="#140b29">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-icon.png">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="The Intros Game">
+  <meta property="og:description" content="Name a song from its first three seconds. A party music quiz on one Android phone.">
+  <meta property="og:image" content="/og.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="preload" href="/fonts/bungee.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main class="shell">
+
+    <header class="hero">
+      <p class="eyebrow">Name it before the intro runs out</p>
+      <h1 class="display titlecard" data-text="The Intros Game">The Intros Game</h1>
+      <p class="lede">A party music quiz on one Android phone. Three seconds of a song, worth fifteen points if you name it.</p>
+    </header>
+
+    <section class="panel join" aria-labelledby="join-title">
+      <h2 id="join-title" class="display">Get the app</h2>
+      <p class="muted">It is not in the Play Store yet. Leave your email and I will write once, when it is.</p>
+
+      <form id="join" class="stack" novalidate>
+        <label class="stack tight">
+          <span class="eyebrow">Email</span>
+          <input class="field" type="email" name="email" autocomplete="email" inputmode="email" maxlength="254" required placeholder="you@example.com">
+        </label>
+
+        <fieldset class="bare stack tight">
+          <legend class="eyebrow">Your phone</legend>
+          <div class="choice">
+            <label><input type="radio" name="platform" value="android" checked><span>Android</span></label>
+            <label><input type="radio" name="platform" value="iphone"><span>iPhone</span></label>
+          </div>
+          <p class="small muted">It is Android only for now. If you pick iPhone, it tells me whether to make one.</p>
+        </fieldset>
+
+        <div id="turnstile" class="turnstile"></div>
+
+        <button class="btn btn--hot btn--big btn--wide" type="submit">Join the waitlist</button>
+        <p id="join-status" class="status" role="status" aria-live="polite"></p>
+      </form>
+
+      <p class="small muted fine">I keep your email, your phone and the date, and use them only to tell you the app is out. No newsletter, and the list is deleted once it has done that.</p>
+
+      <details class="leave">
+        <summary class="small">Take me off the list</summary>
+        <form id="leave" class="row" novalidate>
+          <input class="field grow" type="email" name="email" autocomplete="email" inputmode="email" maxlength="254" required placeholder="you@example.com" aria-label="Email to remove">
+          <button class="btn btn--ghost" type="submit">Remove</button>
+        </form>
+        <p id="leave-status" class="status small" role="status" aria-live="polite"></p>
+      </details>
+    </section>
+
+    <section class="watch" aria-label="The game, in thirty-seven seconds">
+      <video controls muted playsinline preload="metadata" poster="/video/poster.jpg">
+        <source src="/video/intros.mp4" type="video/mp4">
+        <track kind="captions" src="/video/captions.vtt" srclang="en" label="English" default>
+      </video>
+    </section>
+
+    <section class="stack how" aria-labelledby="how-title">
+      <h2 id="how-title" class="display">How it plays</h2>
+      <p>The host shuffles their own playlist in any music app and hands the room the first three seconds of a song, timed from the first note. Name it and you take fifteen points. If nobody does, the host plays more, and the song is worth less.</p>
+      <ul class="ladder" aria-label="Points for each clue">
+        <li class="rung rung--top"><span>3s</span> 15</li>
+        <li class="rung"><span>5s</span> 10</li>
+        <li class="rung"><span>10s</span> 7</li>
+        <li class="rung"><span>15s</span> 5</li>
+        <li class="rung"><span>30s</span> 2</li>
+        <li class="rung rung--wrong"><span>wrong</span> −5</li>
+      </ul>
+      <p>A wrong guess costs five every time but never locks you out. The host taps the name of whoever got it, and the phone keeps score. The answer stays hidden until the reveal, so the host can play too. Everything runs on one phone and works offline. Nobody else needs to install anything.</p>
+    </section>
+
+    <section class="panel stack build" aria-labelledby="build-title">
+      <h2 id="build-title" class="display">Or build it yourself</h2>
+      <p>The app is open source. With an Android phone, a computer and the Android SDK, you can build it and install it today.</p>
+      <p><a class="btn btn--go" href="https://github.com/isstiaung/the-intros-game">The code on GitHub</a></p>
+    </section>
+
+    <footer class="foot mono">
+      <a href="https://isstiaung.me">isstiaung.me</a>
+    </footer>
+
+  </main>
+</body>
+</html>

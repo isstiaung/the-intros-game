@@ -1,0 +1,14 @@
+{
+  "name": "the-intros-game-site",
+  "private": true,
+  "scripts": {
+    "dev": "wrangler d1 migrations apply intros-waitlist --local && wrangler dev --port 8811",
+    "deploy": "wrangler deploy",
+    "types": "wrangler types",
+    "typecheck": "tsc -p ."
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "wrangler": "^4.52.0"
+  }
+}

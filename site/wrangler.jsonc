@@ -1,0 +1,32 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "the-intros-game-site",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  // Static files are served without running the Worker; only the API runs it.
+  "assets": {
+    "directory": "public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "intros-waitlist",
+      // Placeholder until the database is created on Cloudflare; local dev
+      // doesn't need a real one.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // Ten joins or removals a minute per address (IPv6 per /64): far more than
+  // a person needs, and enough to make filling the list by hand slow.
+  // namespace_id is per account; the old site used 1001-1003.
+  "ratelimits": [
+    { "name": "WAITLIST_LIMIT", "namespace_id": "1004", "simple": { "limit": 10, "period": 60 } }
+  ],
+  // Turnstile's always-pass test key. The real site key replaces it at deploy;
+  // the secret goes in with `wrangler secret put TURNSTILE_SECRET`.
+  "vars": { "TURNSTILE_SITEKEY": "1x00000000000000000000AA" },
+  "observability": { "enabled": true }
+}
