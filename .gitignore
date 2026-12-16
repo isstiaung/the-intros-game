@@ -1,16 +1,6 @@
-node_modules/
-.next/
-.open-next/
-out/
-build/
-.wrangler/
-.dev.vars
-.env*.local
-next-env.d.ts
-*.tsbuildinfo
 .DS_Store
-.shots/
-playwright-artifacts/
-test-results/
-playwright-report/
-test-logs/
+
+# Release signing: never commit keystores or their passwords.
+*.jks
+*.keystore
+keystore.properties
