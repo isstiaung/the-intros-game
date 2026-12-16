@@ -1,0 +1,68 @@
+name: Bug report
+description: Something went wrong in a game, or the app misbehaved on your phone.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. The app drives other music apps, so the phone, Android version and music app matter more than anything else.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead.
+      placeholder: The 3s clue played for about 5 seconds before stopping.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen
+      description: The steps that lead to it, if you know them.
+      placeholder: |
+        1. Queue an album in YouTube Music
+        2. Start a game and tap Play
+        3. ...
+  - type: input
+    id: phone
+    attributes:
+      label: Phone
+      placeholder: Pixel 8, Galaxy A54, …
+    validations:
+      required: true
+  - type: input
+    id: android
+    attributes:
+      label: Android version
+      placeholder: "15"
+    validations:
+      required: true
+  - type: input
+    id: music-app
+    attributes:
+      label: Music app
+      placeholder: Spotify, YouTube Music, Amazon Music, VLC, a browser tab, …
+    validations:
+      required: true
+  - type: dropdown
+    id: output
+    attributes:
+      label: Sound came out of
+      options:
+        - The phone's speaker
+        - A Bluetooth speaker or headphones
+        - Wired headphones or a cable
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      description: From the release you installed, or the commit you built.
+      placeholder: "0.1"
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Screenshots, a screen recording, or whether it happens every time.

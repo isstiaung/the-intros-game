@@ -137,6 +137,12 @@ developer policy does not allow games, so in October 2026 it moved onto the
 phone and now plays through whatever music app the host already uses. The web
 version is in this repository's history.
 
+## Contributing
+
+Pull requests are welcome; [CONTRIBUTING.md](CONTRIBUTING.md) says what they
+need. Found a bug? Use the bug report form under Issues; the phone, Android
+version and music app matter most.
+
 ## Licence
 
 MIT, see [`LICENSE`](LICENSE). The fonts (Bungee, Space Grotesk, Space Mono)
