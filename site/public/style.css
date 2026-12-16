@@ -119,40 +119,11 @@ button, input { font: inherit; color: inherit; }
   padding: clamp(1.1rem, 4vw, 1.8rem);
 }
 .panel h2 { font-size: clamp(1.5rem, 5vw, 2rem); }
-.join { display: flex; flex-direction: column; gap: 1rem; }
+.get { display: flex; flex-direction: column; gap: 1rem; }
+.steps { margin: 0; padding-left: 1.3rem; display: flex; flex-direction: column; gap: 0.5rem; }
+.steps li::marker { font-family: var(--display); color: var(--sun); }
 
-.field {
-  width: 100%;
-  padding: 0.9rem 1.1rem;
-  background: var(--ink);
-  border: var(--edge);
-  border-color: var(--ink-3);
-  border-radius: 14px;
-  color: var(--bone);
-  font-family: var(--mono);
-  font-size: 1rem; /* 16px or more, so iOS doesn't zoom on focus */
-}
-.field::placeholder { color: var(--dim); opacity: 0.7; }
-.field:focus { border-color: var(--volt); outline: none; }
-.field:focus-visible { outline: 3px solid var(--sun); outline-offset: 2px; }
 
-.choice { display: flex; gap: 0.6rem; }
-.choice label { flex: 1; cursor: pointer; }
-.choice input { position: absolute; opacity: 0; pointer-events: none; }
-.choice span {
-  display: block;
-  text-align: center;
-  padding: 0.75rem 1rem;
-  border: var(--edge);
-  border-color: var(--ink-3);
-  border-radius: 999px;
-  font-family: var(--display);
-  text-transform: uppercase;
-  color: var(--dim);
-  background: var(--ink);
-}
-.choice input:checked + span { background: var(--volt); color: var(--ink); border-color: var(--ink); box-shadow: var(--pop-sm); }
-.choice input:focus-visible + span { outline: 3px solid var(--sun); outline-offset: 2px; }
 
 .btn {
   display: inline-flex;
@@ -183,16 +154,8 @@ button, input { font: inherit; color: inherit; }
 .btn--wide { width: 100%; }
 @media (hover: hover) { .btn:hover:not(:disabled) { filter: brightness(1.08); } }
 
-.turnstile:empty { display: none; }
-.status { min-height: 1.5em; font-weight: 600; }
-.status[data-tone='ok'] { color: var(--volt); }
-.status[data-tone='bad'] { color: var(--shock); }
 .fine { border-top: 2px dashed var(--ink-3); padding-top: 0.9rem; }
 
-.leave summary { cursor: pointer; color: var(--dim); width: fit-content; }
-.leave summary:focus-visible { outline: 3px solid var(--sun); outline-offset: 2px; }
-.leave form { margin-top: 0.7rem; }
-.leave .status { margin-top: 0.4rem; }
 
 /* ---------- the video ---------- */
 

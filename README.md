@@ -43,14 +43,30 @@ Inspired by the intros round on *Never Mind the Buzzcocks*.
   and apps may behave differently; [`android/HOST-APP.md`](android/HOST-APP.md)
   has what was measured.
 
-Two permissions, asked for on first run:
+The first screen walks the host through four settings, and says why each is
+needed:
 
 - **Notification access.** This is how Android lets one app play and pause
   another. The app reads no notifications.
 - **Microphone.** The app listens to the phone's own sound so each clue starts
   on its first note. It reads levels only; nothing is recorded or kept.
+- **Media on the lock screen**, turned off, so a glance at the phone doesn't
+  give the song away.
+- **Notifications**, so a game keeps running with the screen off.
 
-There is no build in an app store yet. To play, build it yourself.
+## Download
+
+Get the latest APK from [Releases](https://github.com/isstiaung/the-intros-game/releases/latest).
+It isn't in the Play Store, so Android asks whether your browser may install
+apps, and may warn that it doesn't know the developer.
+
+Every release is signed with the same key. Its certificate's SHA-256 is
+
+```
+8F:45:C9:30:CC:C7:D5:E1:6B:CF:B6:33:55:B2:EC:DD:9D:B3:2B:F5:31:FF:4B:EB:73:86:54:8C:5D:E8:BF:6F
+```
+
+and `apksigner verify --print-certs the-intros-game.apk` shows it.
 
 ## Building it
 
@@ -79,18 +95,32 @@ To install, turn on USB debugging on the phone, plug it in and run:
 - `android/room`: the game rules and scoring, plain Kotlin with unit tests.
 - `android/probe`: the test app used to measure the engine on real phones.
 
+## Releasing
+
+Releases are signed with a key kept outside the repo. The build reads
+`~/.config/the-intros-game/keystore.properties` (or the file named by
+`INTROS_SIGNING`), with `storeFile`, `storePassword`, `keyAlias` and
+`keyPassword`. Without it, a release build is unsigned.
+
+1. Raise `versionCode` and `versionName` in `android/app/build.gradle.kts`.
+2. Build it: `cd android && ./gradlew :app:assembleRelease`.
+3. Publish it under a fixed name, so the website's download link always gets
+   the latest:
+
+```bash
+cp app/build/outputs/apk/release/app-release.apk /tmp/the-intros-game.apk
+gh release create v0.2 /tmp/the-intros-game.apk --title "0.2" --notes "What changed"
+```
+
 ## The website
 
-`site/` is the landing page and its waitlist: static files in `site/public`,
-and a small Cloudflare Worker (`site/src/index.ts`) for the waitlist API,
-stored in D1 and guarded by Turnstile and a per-address rate limit. The list
-keeps an email address, which phone it is for and the date.
+`site/` is the landing page, as static files in `site/public`, served by
+Cloudflare Workers.
 
 ```bash
 cd site
 npm install
-cp .dev.vars.example .dev.vars   # Turnstile's always-pass test secret
-npm run dev                      # http://127.0.0.1:8811, with a local database
+npm run dev      # http://127.0.0.1:8811
 ```
 
 ## History

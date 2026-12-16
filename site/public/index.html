@@ -16,7 +16,6 @@
   <meta name="twitter:card" content="summary_large_image">
   <link rel="preload" href="/fonts/bungee.ttf" as="font" type="font/ttf" crossorigin>
   <link rel="stylesheet" href="/style.css">
-  <script src="/app.js" defer></script>
 </head>
 <body>
   <main class="shell">
@@ -27,41 +26,16 @@
       <p class="lede">A party music quiz on one Android phone. Three seconds of a song, worth fifteen points if you name it.</p>
     </header>
 
-    <section class="panel join" aria-labelledby="join-title">
-      <h2 id="join-title" class="display">Get the app</h2>
-      <p class="muted">It is not in the Play Store yet. Leave your email and I will write once, when it is.</p>
-
-      <form id="join" class="stack" novalidate>
-        <label class="stack tight">
-          <span class="eyebrow">Email</span>
-          <input class="field" type="email" name="email" autocomplete="email" inputmode="email" maxlength="254" required placeholder="you@example.com">
-        </label>
-
-        <fieldset class="bare stack tight">
-          <legend class="eyebrow">Your phone</legend>
-          <div class="choice">
-            <label><input type="radio" name="platform" value="android" checked><span>Android</span></label>
-            <label><input type="radio" name="platform" value="iphone"><span>iPhone</span></label>
-          </div>
-          <p class="small muted">It is Android only for now. If you pick iPhone, it tells me whether to make one.</p>
-        </fieldset>
-
-        <div id="turnstile" class="turnstile"></div>
-
-        <button class="btn btn--hot btn--big btn--wide" type="submit">Join the waitlist</button>
-        <p id="join-status" class="status" role="status" aria-live="polite"></p>
-      </form>
-
-      <p class="small muted fine">I keep your email, your phone and the date, and use them only to tell you the app is out. No newsletter, and the list is deleted once it has done that.</p>
-
-      <details class="leave">
-        <summary class="small">Take me off the list</summary>
-        <form id="leave" class="row" novalidate>
-          <input class="field grow" type="email" name="email" autocomplete="email" inputmode="email" maxlength="254" required placeholder="you@example.com" aria-label="Email to remove">
-          <button class="btn btn--ghost" type="submit">Remove</button>
-        </form>
-        <p id="leave-status" class="status small" role="status" aria-live="polite"></p>
-      </details>
+    <section class="panel get" aria-labelledby="get-title">
+      <h2 id="get-title" class="display">Get the app</h2>
+      <p><a class="btn btn--hot btn--big btn--wide" href="https://github.com/isstiaung/the-intros-game/releases/latest/download/the-intros-game.apk">Download for Android</a></p>
+      <p class="small muted">Android 8.0 or later. It is not in the Play Store, so your phone installs it from the download.</p>
+      <ol class="steps">
+        <li>Open the download on your phone. Android asks whether your browser may install apps; allow it for this one.</li>
+        <li>Android may warn that it does not know the developer. That is because the app is not in the Play Store.</li>
+        <li>Open Intros. Its first screen walks you through four settings, and says why it needs each one.</li>
+      </ol>
+      <p class="small muted fine">No iPhone version yet. Every release, with what changed, is on <a href="https://github.com/isstiaung/the-intros-game/releases">GitHub</a>.</p>
     </section>
 
     <section class="watch" aria-label="The game, in thirty-seven seconds">

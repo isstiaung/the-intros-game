@@ -1,3 +1,0 @@
-# Copy to .dev.vars for local runs. This is Turnstile's always-pass test
-# secret; the real one is set with `wrangler secret put TURNSTILE_SECRET`.
-TURNSTILE_SECRET=1x0000000000000000000000000000000AA
