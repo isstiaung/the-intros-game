@@ -13,9 +13,7 @@
     {
       "binding": "DB",
       "database_name": "intros-waitlist",
-      // Placeholder until the database is created on Cloudflare; local dev
-      // doesn't need a real one.
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "ef5b87da-5dae-4619-a713-40b191bfcb85",
       "migrations_dir": "migrations"
     }
   ],
