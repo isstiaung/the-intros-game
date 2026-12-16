@@ -115,19 +115,16 @@ gh release create v0.2 /tmp/the-intros-game.apk --title "0.2" --notes "What chan
 ## The website
 
 `site/` is the landing page, as static files in `site/public`, served by
-Cloudflare Workers. It is deployed by hand with Wrangler, logged in to the
-Cloudflare account that owns the Worker:
-
-```bash
-cd site
-npx wrangler deploy
-```
+Cloudflare Workers. To run it locally:
 
 ```bash
 cd site
 npm install
 npm run dev      # http://127.0.0.1:8811
 ```
+
+It is deployed by hand with Wrangler, logged in to the Cloudflare account
+that owns the Worker: `cd site && npx wrangler deploy`.
 
 ## History
 
