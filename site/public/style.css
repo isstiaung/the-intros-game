@@ -202,3 +202,8 @@ button, input { font: inherit; color: inherit; }
 @media (prefers-reduced-motion: reduce) {
   .btn { transition: none; }
 }
+
+/* ---------- 404 ---------- */
+
+.lost { min-height: 100dvh; justify-content: center; }
+.lost .hero { gap: 1.2rem; }

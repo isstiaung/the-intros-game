@@ -3,7 +3,7 @@
   "name": "the-intros-game",
   "compatibility_date": "2026-12-01",
   // Static files only: no Worker code runs.
-  "assets": { "directory": "public" },
+  "assets": { "directory": "public", "not_found_handling": "404-page" },
   // This Worker used to run the web game, whose rooms lived in a Durable
   // Object class. v1 created it; v2 deletes it and its stored rooms.
   "migrations": [
