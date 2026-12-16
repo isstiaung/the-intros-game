@@ -115,7 +115,13 @@ gh release create v0.2 /tmp/the-intros-game.apk --title "0.2" --notes "What chan
 ## The website
 
 `site/` is the landing page, as static files in `site/public`, served by
-Cloudflare Workers.
+Cloudflare Workers. Cloudflare builds and deploys it on every push to
+`deploy-site`. Work lands on `main`, and a release fast-forwards
+`deploy-site` to it:
+
+```bash
+git switch deploy-site && git merge --ff-only main && git push && git switch main
+```
 
 ```bash
 cd site
