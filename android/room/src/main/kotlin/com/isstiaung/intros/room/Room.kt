@@ -646,11 +646,33 @@ class Room(
                 applyScore(playerId, false)
             }
 
+            "undo" -> {
+                // Takes back the last tap that scored: a -5 comes off, and an
+                // award or "Nobody got it" goes back to the clue, for the host
+                // to tap the right name. `of` is how many there were when the
+                // host tapped, so a double-tap can't take back two.
+                val round = s.round ?: return
+                if (msg.containsKey("of") && msg.num("of") != round.scored.size.toDouble()) return
+                val last = round.scored.removeLastOrNull() ?: return
+                s.players.find { it.id == last.playerId }?.let { it.score -= last.points }
+                if (last.points < 0 && last.playerId != null) {
+                    val left = (round.misses[last.playerId] ?: 0) - 1
+                    if (left > 0) round.misses[last.playerId] = left else round.misses.remove(last.playerId)
+                    // Docking them again straight away is meant, not a double-tap.
+                    docked.remove(last.playerId)
+                } else {
+                    round.winnerId = null
+                    round.awarded = null
+                    if (last.recorded) s.played.removeLastOrNull()
+                    s.phase = Phase.ROUND
+                }
+            }
+
             /* ---- round flow ---- */
             "reveal" -> {
                 if (s.round == null) return
                 freezeClip()
-                if (s.phase == Phase.ROUND) recordSong()
+                if (s.phase == Phase.ROUND) s.round?.scored?.add(Scored(null, 0, recorded = recordSong()))
                 s.phase = Phase.REVEAL
             }
             "next" -> {
@@ -738,10 +760,11 @@ class Room(
             round.winnerId = playerId
             round.awarded = points
             freezeClip()
-            recordSong()
+            round.scored += Scored(playerId, points, recorded = recordSong())
             state.phase = Phase.REVEAL
         } else {
             player.score += POINTS_WRONG
+            round.scored += Scored(playerId, POINTS_WRONG)
             round.misses[playerId] = (round.misses[playerId] ?: 0) + 1
         }
     }
@@ -768,11 +791,11 @@ class Room(
         s.nightStartedAt = null
     }
 
-    /** The song just revealed, or left, into this game's history. */
-    private fun recordSong(skipped: Boolean = false) {
+    /** The song just revealed, or left, into this game's history. False if there was no song to keep. */
+    private fun recordSong(skipped: Boolean = false): Boolean {
         val s = state
-        val round = s.round ?: return
-        val track = s.queue.getOrNull(round.index) ?: return
+        val round = s.round ?: return false
+        val track = s.queue.getOrNull(round.index) ?: return false
         if (s.nightId == null) {
             s.nightId = newId()
             s.nightStartedAt = clock()
@@ -791,6 +814,7 @@ class Room(
             at = clock(),
             skipped = skipped,
         )
+        return true
     }
 
     /**
@@ -884,6 +908,7 @@ class Room(
             revealed = revealed,
             error = s.error,
             serverNow = clock(),
+            songs = if (isHost && s.phase == Phase.FINISHED) s.played.toList() else null,
         )
     }
 

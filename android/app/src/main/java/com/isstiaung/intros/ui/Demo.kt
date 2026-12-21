@@ -11,6 +11,7 @@ import com.isstiaung.intros.room.Phase
 import com.isstiaung.intros.room.Player
 import com.isstiaung.intros.room.RoomView
 import com.isstiaung.intros.room.RoundState
+import com.isstiaung.intros.room.Scored
 import com.isstiaung.intros.room.Track
 import com.isstiaung.intros.room.You
 import com.isstiaung.intros.room.clipMsAtStage
@@ -32,7 +33,7 @@ data class Demo(
 val DEMOS = listOf(
     "lobby", "lobby-quizmaster", "music", "loading", "loading-ad", "round-cued", "round-playing", "round-starting",
     "round-paused", "round-ended", "round-skip", "round-problem", "round-quizmaster", "reveal", "reveal-nobody",
-    "finished", "stop", "history",
+    "round-undo", "finished", "finished-crowd", "stop", "history",
 )
 
 fun demo(name: String): Demo? {
@@ -49,12 +50,12 @@ fun demo(name: String): Demo? {
         ClipState(status, elapsed, if (status == ClipStatus.PLAYING) now - 400 else now, clipMsAtStage(stage), if (starting) true else null)
     fun round(clip: ClipState, stage: Int = 0, misses: Map<String, Int> = emptyMap(), skip: Long = 0, winner: String? = null) =
         RoundState(2, stage, 0, clip, mutableListOf(), misses.toMutableMap(), winner, winner?.let { pointsAtStage(stage) }, skip)
-    fun view(phase: Phase, round: RoundState? = null, list: List<Player> = players, error: String? = null) = RoomView(
+    fun view(phase: Phase, round: RoundState? = null, list: List<Player> = players, error: String? = null, songs: List<PlayedSong>? = null) = RoomView(
         code = "DEMO", mode = Mode.ONE_PHONE, phase = phase, players = list, you = You("h", true), hostId = "h",
         genreOptions = emptyList(), voteCounts = emptyMap(), yourVote = null, votesIn = 0, voteClosed = false,
         chosenGenre = null, round = round, totalRounds = 10, roundCount = 10,
         track = if (round != null) track else null, revealed = if (phase == Phase.REVEAL) track else null,
-        error = error, serverNow = now,
+        error = error, serverNow = now, songs = songs,
     )
     val music = MusicStatus(player = "Spotify")
     return when (name) {
@@ -74,13 +75,41 @@ fun demo(name: String): Demo? {
             music.copy(problem = "The music app says it's playing, but nothing came out. Skip this song?"),
         )
         "round-quizmaster" -> Demo(view(Phase.ROUND, round(clip(ClipStatus.CUED, 0))), music, hostPlays = false)
-        "reveal" -> Demo(view(Phase.REVEAL, round(clip(ClipStatus.PAUSED, 2100, stage = 1), stage = 1, winner = "d")), music)
-        "reveal-nobody" -> Demo(view(Phase.REVEAL, round(clip(ClipStatus.PAUSED, 2100))), music)
-        "finished" -> Demo(view(Phase.FINISHED), music)
+        "round-undo" -> Demo(view(Phase.ROUND, round(clip(ClipStatus.PAUSED, 1500), misses = mapOf("p" to 1)).apply { scored += Scored("p", -5) }), music)
+        "reveal" -> Demo(
+            view(Phase.REVEAL, round(clip(ClipStatus.PAUSED, 2100, stage = 1), stage = 1, winner = "d").apply { scored += Scored("d", 10, recorded = true) }),
+            music,
+        )
+        "reveal-nobody" -> Demo(view(Phase.REVEAL, round(clip(ClipStatus.PAUSED, 2100)).apply { scored += Scored(null, 0, recorded = true) }), music)
+        "finished" -> Demo(view(Phase.FINISHED, songs = demoNight(now)), music)
+        // A full board, a tie and the longest names there can be, for the results picture.
+        "finished-crowd" -> Demo(
+            view(
+                Phase.FINISHED, songs = demoNight(now),
+                list = players.map { if (it.id == "r") it.copy(score = 15) else it } + List(8) { i ->
+                    Player("x$i", if (i == 0) "Wilhelmina-Grace" else "Player ${i + 5}", 12 - i * 3, claimed = false, connected = false, roster = true)
+                },
+            ),
+            music,
+        )
         "stop" -> Demo(view(Phase.ROUND, round(clip(ClipStatus.CUED, 0))), music, stopOpen = true)
         "history" -> Demo(view(Phase.LOBBY), music, games = demoGames(now))
         else -> null
     }
+}
+
+/** A made-up night that wins every award. */
+private fun demoNight(now: Long): List<PlayedSong> {
+    fun song(name: String, artist: String, winner: String?, clueMs: Long, misses: Map<String, Int> = emptyMap()) =
+        PlayedSong(name, artist, winner = winner, clueMs = clueMs, misses = misses, at = now)
+    return listOf(
+        song("Bitter Sweet Symphony", "The Verve", "Dave", 3_000),
+        song("Song 2", "Blur", "Dave", 3_000, mapOf("Priya" to 2)),
+        song("Wonderwall", "Oasis", "Dave", 5_000, mapOf("Dave" to 1)),
+        song("Common People", "Pulp", null, 30_000, mapOf("Tarun" to 1, "Priya" to 2)),
+        song("Parklife", "Blur", "Meera", 15_000),
+        song("Disco 2000", "Pulp", "Meera", 30_000),
+    )
 }
 
 /** Two made-up games for the History screen: one played, one run by a quizmaster. */

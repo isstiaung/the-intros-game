@@ -28,21 +28,11 @@ import kotlinx.serialization.json.putJsonArray
 /** Who's playing tonight, then on to the music. */
 @Composable
 fun LobbyScreen(hub: Hub, view: RoomView, hostPlays: Boolean) {
-    var name by rememberSaveable { mutableStateOf("") }
     val me = view.players.find { it.id == view.hostId }
     var myName by rememberSaveable(me?.name) { mutableStateOf(me?.name?.takeIf { it != "Host" } ?: "") }
     // Saved on Done, on tapping away, and on the way to the music: a name typed
     // and left was "Host" on the board and in History.
     val saveMyName = { if (myName.isNotBlank() && myName.trim() != me?.name) hub.renameHost(myName.trim()) }
-    val full = view.players.size >= MAX_PLAYERS
-    val wanted = cleanName(name)
-    val twin = view.players.find { wanted.isNotEmpty() && sameName(it.name, wanted) }
-    val add = {
-        if (wanted.isNotEmpty() && twin == null && !full) {
-            hub.host.say("addRoster") { put("name", wanted) }
-            name = ""
-        }
-    }
     val guests = view.players.count { it.id != view.hostId }
 
     Panel(Modifier.enter()) {
@@ -70,28 +60,11 @@ fun LobbyScreen(hub: Hub, view: RoomView, hostPlays: Boolean) {
 
     Panel(Modifier.enter()) {
         Eyebrow("Who’s playing?")
-        // Add stands as tall as the field beside it.
-        Row(Modifier.height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Field(
-                value = name,
-                onChange = { name = it.take(NAME_MAX * 4) },
-                // A quizmaster takes a seat without a tab, so their limit reads one less.
-                placeholder = when {
-                    !full -> "Add a name"
-                    hostPlays -> "That’s the lot — 12 is the limit"
-                    else -> "That’s the lot — 11 and you"
-                },
-                modifier = Modifier.weight(1f),
-                onDone = add,
-                enabled = !full,
-            )
-            Btn("Add", add, Modifier.fillMaxHeight(), kind = Kind.GO, enabled = !full && wanted.isNotEmpty() && twin == null)
-        }
-        twin?.let { Text("${it.name} is already on the list.", style = Tiny) }
+        AddName(hub, view, hostPlays)
         Scoreboard(view.board(hostPlays), view.hostId, actions = TabActions(remove = { p -> hub.host.say("removePlayer") { put("playerId", p.id) } }))
         if (guests == 0) {
             Text(
-                "Nobody added yet. Add names before you start; there’s no adding them mid-game.",
+                "Nobody added yet. Anyone who turns up late can be added during the game.",
                 style = Tiny,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
@@ -102,4 +75,63 @@ fun LobbyScreen(hub: Hub, view: RoomView, hostPlays: Boolean) {
         if (hostPlays) saveMyName()
         hub.host.say("nominateGenres") { putJsonArray("options") {} }
     }, Modifier.fillMaxWidth(), kind = Kind.HOT, big = true)
+}
+
+/** The field that puts a name on the board, and says why when it can't. */
+@Composable
+private fun AddName(hub: Hub, view: RoomView, hostPlays: Boolean, onAdded: (String) -> Unit = {}) {
+    var name by rememberSaveable { mutableStateOf("") }
+    val full = view.players.size >= MAX_PLAYERS
+    val wanted = cleanName(name)
+    val twin = view.players.find { wanted.isNotEmpty() && sameName(it.name, wanted) }
+    val add = {
+        if (wanted.isNotEmpty() && twin == null && !full) {
+            hub.host.say("addRoster") { put("name", wanted) }
+            name = ""
+            onAdded(wanted)
+        }
+    }
+    // Add stands as tall as the field beside it.
+    Row(Modifier.height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Field(
+            value = name,
+            onChange = { name = it.take(NAME_MAX * 4) },
+            // A quizmaster takes a seat without a tab, so their limit reads one less.
+            placeholder = when {
+                !full -> "Add a name"
+                hostPlays -> "That’s the lot — 12 is the limit"
+                else -> "That’s the lot — 11 and you"
+            },
+            modifier = Modifier.weight(1f),
+            onDone = add,
+            enabled = !full,
+        )
+        Btn("Add", add, Modifier.fillMaxHeight(), kind = Kind.GO, enabled = !full && wanted.isNotEmpty() && twin == null)
+    }
+    twin?.let { Text("${it.name} is already on the list.", style = Tiny) }
+}
+
+/**
+ * Someone who turned up after the start: they join on nothing, from this song.
+ * Folded away behind a button, under the scores, so it's never in the way of
+ * a tap that scores. A name typed wrong can come straight back off, but only
+ * until it has a score or a wrong guess to lose.
+ */
+@Composable
+fun Latecomer(hub: Hub, view: RoomView, hostPlays: Boolean) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    var added by rememberSaveable { mutableStateOf("") }
+    if (!open) {
+        Btn("+ Latecomer", { open = true }, kind = Kind.GHOST, small = true)
+        return
+    }
+    AddName(hub, view, hostPlays) { added = it }
+    val newcomer = view.players.find { added.isNotEmpty() && sameName(it.name, added) } ?: return
+    val untouched = newcomer.score == 0 && view.round?.scored.orEmpty().none { it.playerId == newcomer.id }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("${newcomer.name} is in.", style = Muted, modifier = Modifier.weight(1f))
+        if (untouched) {
+            Btn("Take off", { hub.host.say("removePlayer") { put("playerId", newcomer.id) } }, kind = Kind.GHOST, small = true)
+        }
+    }
 }

@@ -114,6 +114,16 @@ data class GenreOption(
     val emoji: String,
 )
 
+/** One tap that scored this round, kept so the host can take it back. */
+@Serializable
+data class Scored(
+    /** Who it was for, or null for "Nobody got it". */
+    val playerId: String?,
+    val points: Int,
+    /** It ended the song and put it in the history, so undoing it takes that out again. */
+    val recorded: Boolean = false,
+)
+
 @Serializable
 data class RoundState(
     val index: Int,
@@ -131,6 +141,8 @@ data class RoundState(
      * noise rather than the song. The host moves it on; the prize stays.
      */
     var skipMs: Long = 0,
+    /** The taps that scored this round, newest last. They go with the round: Next settles them. */
+    val scored: MutableList<Scored> = mutableListOf(),
 )
 
 @Serializable
@@ -162,6 +174,8 @@ data class RoomView(
     val revealed: Track?,
     val error: String?,
     val serverNow: Long,
+    /** Every song of the night, once it's over, for the host's awards. */
+    val songs: List<PlayedSong>? = null,
 )
 
 /* ---- server → client ---- */

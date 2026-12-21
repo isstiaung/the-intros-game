@@ -24,7 +24,13 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
 import com.isstiaung.intros.Hub
+import com.isstiaung.intros.room.Award
+import com.isstiaung.intros.room.Player
+import com.isstiaung.intros.room.awards
+import kotlinx.coroutines.launch
 import com.isstiaung.intros.room.RoomView
 import com.isstiaung.intros.room.winnerHeadline
 import kotlin.math.cos
@@ -34,6 +40,7 @@ import kotlin.math.sin
 @Composable
 fun FinishedScreen(hub: Hub, view: RoomView, hostPlays: Boolean) {
     val board = view.board(hostPlays)
+    val prizes = remember(board, view.songs) { awards(board.map { it.name }, view.songs.orEmpty()) }
     var wiping by remember { mutableStateOf(false) }
     BackHandler(enabled = wiping) { wiping = false }
     Panel(Modifier.enter()) {
@@ -48,6 +55,15 @@ fun FinishedScreen(hub: Hub, view: RoomView, hostPlays: Boolean) {
         // Under the centred headline, the board is centred too.
         Scoreboard(board, view.hostId, center = true)
         view.error?.let { Notice { Text(it, style = Body) } }
+        ShareResults(board, prizes, Modifier.align(Alignment.CenterHorizontally))
+    }
+    if (prizes.isNotEmpty()) {
+        Panel(Modifier.enter()) {
+            Eyebrow("Tonight’s awards")
+            for (prize in prizes) AwardRow(prize)
+        }
+    }
+    Panel(Modifier.enter()) {
         Btn("Another round, same scores", { hub.host.say("backToGenre") }, Modifier.fillMaxWidth(), kind = Kind.GO, big = true)
         if (!wiping) {
             Btn("Start over", { wiping = true }, Modifier.align(Alignment.CenterHorizontally), kind = Kind.GHOST)
@@ -59,6 +75,31 @@ fun FinishedScreen(hub: Hub, view: RoomView, hostPlays: Boolean) {
             }
         }
     }
+}
+
+/** One award: what it's for, who won it, and how. */
+@Composable
+private fun AwardRow(award: Award) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Eyebrow(award.title, color = Volt)
+        Text(award.who, style = TextStyle(fontFamily = BungeeFont, fontSize = 19.sp, lineHeight = 22.sp, color = Bone))
+        Text(award.why, style = Muted)
+    }
+}
+
+/** Makes the picture of the night and hands it to the phone's share sheet. */
+@Composable
+private fun ShareResults(board: List<Player>, prizes: List<Award>, modifier: Modifier) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    Btn("Share the result", {
+        busy = true
+        scope.launch {
+            shareResults(context, board, prizes)
+            busy = false
+        }
+    }, modifier, kind = Kind.GOLD, enabled = !busy)
 }
 
 /**

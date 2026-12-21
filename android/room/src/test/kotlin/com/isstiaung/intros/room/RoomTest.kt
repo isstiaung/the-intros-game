@@ -539,4 +539,122 @@ class RoomTest {
         assertEquals(Phase.ROUND, room.state.phase)
         assertEquals(listOf("t3"), room.state.queue.map { it.id })
     }
+
+    /* ---- taking back a mis-tap ---- */
+
+    private fun score(name: String) = room.state.players.single { it.name == name }.score
+    private fun FakePeer.scoring(t: String, name: String) =
+        say("""{"t":"$t","playerId":"${room.state.players.single { it.name == name }.id}"}""")
+
+    /** A One Phone round with Dave and Priya on the list. */
+    private fun onePhoneRound(): FakePeer {
+        val host = inRound("one-phone")
+        host.say("""{"t":"addRoster","name":"Dave"}""")
+        host.say("""{"t":"addRoster","name":"Priya"}""")
+        return host
+    }
+
+    @Test fun `an award to the wrong name goes back to the clue, for the right one`() {
+        val host = onePhoneRound()
+        host.say("""{"t":"extend"}""")
+        host.scoring("award", "Dave")
+        assertEquals(Phase.REVEAL, room.state.phase)
+        host.say("""{"t":"undo","of":1}""")
+        assertEquals(Phase.ROUND, room.state.phase)
+        assertEquals(0, score("Dave"))
+        assertNull(room.state.round!!.winnerId)
+        assertNull(room.state.round!!.awarded)
+        // The same rung, so the right name takes the same prize, and the song is kept once.
+        host.scoring("award", "Priya")
+        assertEquals(10, score("Priya"))
+        assertEquals(listOf("Priya"), room.state.played.map { it.winner })
+    }
+
+    @Test fun `a wrong guess taken back leaves no mark, and can be given again at once`() {
+        val host = onePhoneRound()
+        host.scoring("dock", "Dave")
+        host.say("""{"t":"undo","of":1}""")
+        assertEquals(0, score("Dave"))
+        assertTrue(room.state.round!!.misses.isEmpty())
+        assertEquals(Phase.ROUND, room.state.phase)
+        host.scoring("dock", "Dave")
+        assertEquals(-5, score("Dave"))
+    }
+
+    @Test fun `undo takes back one tap at a time, and a double-tap only one`() {
+        val host = onePhoneRound()
+        host.scoring("dock", "Dave")
+        now += 5_000
+        host.scoring("dock", "Dave")
+        host.scoring("award", "Priya")
+        host.say("""{"t":"undo","of":3}""")
+        host.say("""{"t":"undo","of":3}""")
+        assertEquals(0, score("Priya"))
+        assertEquals(-10, score("Dave"))
+        host.say("""{"t":"undo","of":2}""")
+        assertEquals(-5, score("Dave"))
+        assertEquals(1, room.state.round!!.misses.values.single())
+    }
+
+    @Test fun `nobody got it can be taken back when somebody did`() {
+        val host = onePhoneRound()
+        host.say("""{"t":"reveal"}""")
+        assertEquals(1, room.state.played.size)
+        host.say("""{"t":"undo","of":1}""")
+        assertEquals(Phase.ROUND, room.state.phase)
+        assertTrue(room.state.played.isEmpty())
+        host.scoring("award", "Dave")
+        assertEquals(15, score("Dave"))
+    }
+
+    @Test fun `next settles a song's scores for good`() {
+        val host = onePhoneRound()
+        host.scoring("award", "Dave")
+        host.say("""{"t":"next","index":0}""")
+        host.say("""{"t":"undo"}""")
+        room.queueTrack(song(1))
+        host.say("""{"t":"undo"}""")
+        assertEquals(15, score("Dave"))
+        assertEquals(1, room.state.played.size)
+    }
+
+    @Test fun `undo is the host's alone`() {
+        val host = inRound()
+        val guest = join("Dave")
+        host.say("""{"t":"award","playerId":"${guest.id}"}""")
+        guest.say("""{"t":"undo"}""")
+        assertEquals(15, score("Dave"))
+    }
+
+    @Test fun `a mis-tap can still be taken back after the app comes back`() {
+        val host = onePhoneRound()
+        host.scoring("award", "Dave")
+        val again = Room("ABCD", clock = { now }, store = store, newId = { "q${++ids}" })
+        assertTrue(again.restore())
+        assertEquals(1, again.state.round!!.scored.size)
+        assertTrue(again.state.round!!.scored.single().recorded)
+    }
+
+    @Test fun `someone who turns up mid-game joins on nothing and can score`() {
+        val host = onePhoneRound()
+        host.scoring("award", "Dave")
+        host.say("""{"t":"addRoster","name":"Zoe"}""")
+        assertEquals(0, score("Zoe"))
+        host.say("""{"t":"next","index":0}""")
+        room.queueTrack(song(1))
+        host.scoring("award", "Zoe")
+        assertEquals(15, score("Zoe"))
+        host.say("""{"t":"endGame"}""")
+        assertEquals(setOf("Host", "Dave", "Priya", "Zoe"), nights.single().players.map { it.name }.toSet())
+    }
+
+    @Test fun `the night's songs reach the host once it's over, and nobody before`() {
+        val host = inRound()
+        val guest = join("Dave")
+        host.say("""{"t":"award","playerId":"${guest.id}"}""")
+        assertNull(host.view().songs)
+        host.say("""{"t":"endGame"}""")
+        assertEquals(listOf("Song 0"), host.view().songs!!.map { it.name })
+        assertNull(guest.view().songs)
+    }
 }

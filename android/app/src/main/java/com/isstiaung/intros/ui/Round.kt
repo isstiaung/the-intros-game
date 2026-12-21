@@ -36,6 +36,7 @@ import com.isstiaung.intros.MusicStatus
 import com.isstiaung.intros.room.ClipStatus
 import com.isstiaung.intros.room.LADDER
 import com.isstiaung.intros.room.RoomView
+import com.isstiaung.intros.room.RoundState
 import com.isstiaung.intros.room.isLastRung
 import com.isstiaung.intros.room.pointsAtStage
 import kotlinx.serialization.json.put
@@ -199,7 +200,22 @@ fun RoundScreen(hub: Hub, view: RoomView, music: MusicStatus, hostPlays: Boolean
                 dock = { p -> hub.host.say("dock") { put("playerId", p.id) } },
             ),
         )
+        // Under the names, so neither moves a Got it as it comes and goes.
+        round.scored.lastOrNull()?.let { last ->
+            val who = view.players.find { it.id == last.playerId }?.name
+            UndoScore(hub, round, if (who != null) "Undo $who’s −5" else "Undo")
+        }
+        key(round.index) { Latecomer(hub, view, hostPlays) }
     }
+}
+
+/**
+ * Takes back the last tap that scored: a wrong guess comes off, and an award
+ * or "Nobody got it" goes back to the clue, to be given to the right name.
+ */
+@Composable
+fun UndoScore(hub: Hub, round: RoundState, label: String = "Undo") {
+    Btn(label, { hub.host.say("undo") { put("of", round.scored.size) } }, kind = Kind.GHOST, small = true)
 }
 
 /** A quizmaster isn't playing, so the answer's in plain sight, for judging. */

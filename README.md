@@ -32,6 +32,11 @@ Inspired by the intros round on *Never Mind the Buzzcocks*.
 - **The host can play too.** The answer stays covered, and **Hint** gives away
   a letter at a time.
 - **Play the song** at the reveal plays the whole track for the room.
+- **Undo** takes back a tap on the wrong name, or a wrong guess that wasn't, and
+  goes back to the clue.
+- **Latecomers** can be added mid-game. They start on nothing.
+- **Awards** at the end, for the fastest ear, the longest run, the most wrong
+  guesses and more, with a picture of the result to share.
 - **History** keeps every finished game: who played, the scores, and who got
   each song.
 
@@ -109,7 +114,7 @@ Releases are signed with a key kept outside the repo. The build reads
 
 ```bash
 cp app/build/outputs/apk/release/app-release.apk /tmp/the-intros-game.apk
-gh release create v0.2 /tmp/the-intros-game.apk --title "0.2" --notes "What changed"
+gh release create v0.3 /tmp/the-intros-game.apk --title "0.3" --notes "What changed"
 ```
 
 ## The website
