@@ -9,6 +9,8 @@ import androidx.activity.enableEdgeToEdge
 import android.view.WindowManager
 import androidx.lifecycle.lifecycleScope
 import com.isstiaung.intros.room.Phase
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import com.isstiaung.intros.ui.IntrosApp
 
@@ -20,6 +22,8 @@ class MainActivity : ComponentActivity() {
         val debuggable = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
         demoName.value = if (debuggable) intent?.getStringExtra("demo") else null
         Hub.get(this).demoing = demoName.value != null
+        // Debug builds only: `--ei letGoSeconds 30` shortens the hour a game sits untouched before it's let go.
+        if (debuggable) intent?.getIntExtra("letGoSeconds", 0)?.takeIf { it > 0 }?.let { Hub.get(this).conductor.letGoAfterMs = it * 1000L }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -39,10 +43,13 @@ class MainActivity : ComponentActivity() {
         val hub = Hub.get(this)
         setContent { IntrosApp(hub, demoName.value) }
         // During a game the screen stays on, and Intros shows over the lock
-        // screen: the lock screen's music card names the song playing.
+        // screen: the lock screen's music card names the song playing. A game
+        // left untouched for an hour lets the screen go off again; left on a
+        // table, it had stayed lit all night.
         lifecycleScope.launch {
-            hub.host.view.collect { view ->
-                val inGame = view?.phase in setOf(Phase.LOADING, Phase.ROUND, Phase.REVEAL)
+            hub.host.view.combine(hub.conductor.status) { view, music ->
+                (view?.phase in setOf(Phase.LOADING, Phase.ROUND, Phase.REVEAL)) to music.letGo
+            }.distinctUntilChanged().collect { (inGame, letGo) ->
                 if (android.os.Build.VERSION.SDK_INT >= 27) {
                     setShowWhenLocked(inGame)
                 } else {
@@ -50,7 +57,7 @@ class MainActivity : ComponentActivity() {
                     if (inGame) window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED)
                     else window.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED)
                 }
-                if (inGame) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                if (inGame && !letGo) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
         }

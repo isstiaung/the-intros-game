@@ -68,6 +68,14 @@ private const val BUDGET_PER_SECOND = 2.0
 /** A second dock for the same player inside this is the same tap landing twice. */
 private const val DOUBLE_TAP_MS = 1200L
 
+/**
+ * A second undo inside this is the same tap landing twice. The count the
+ * screen sends stops one that lands before the screen has caught up, but the
+ * screen catches up faster than a finger taps twice, and the second tap took
+ * back the wrong guess before as well.
+ */
+private const val UNDO_AGAIN_MS = 600L
+
 private val stateJson = Json { encodeDefaults = true; explicitNulls = true; ignoreUnknownKeys = true }
 
 /**
@@ -95,6 +103,8 @@ class Room(
     private val budgets = HashMap<Peer, DoubleArray>()
     /** When each player was last docked, to tell a double-tap from a second wrong guess. */
     private val docked = HashMap<String, Long>()
+    /** When a tap was last taken back. */
+    private var undoneAt = 0L
     private val lock = Any()
 
     /**
@@ -294,7 +304,9 @@ class Room(
     private fun withinBudget(peer: Peer): Boolean {
         val now = clock().toDouble()
         val b = budgets.getOrPut(peer) { doubleArrayOf(BUDGET_BURST, now) }
-        b[0] = minOf(BUDGET_BURST, b[0] + ((now - b[1]) / 1000.0) * BUDGET_PER_SECOND)
+        // Never less than no time: a phone's clock set back an hour took the
+        // whole budget with it, and every tap was ignored until it caught up.
+        b[0] = minOf(BUDGET_BURST, b[0] + (maxOf(0.0, now - b[1]) / 1000.0) * BUDGET_PER_SECOND)
         b[1] = now
         if (b[0] < 1) return false
         b[0] -= 1
@@ -641,7 +653,8 @@ class Room(
                 val playerId = msg.str("playerId") ?: return
                 if (s.players.none { it.id == playerId }) return
                 val now = clock()
-                if (now - (docked[playerId] ?: 0L) < DOUBLE_TAP_MS) return
+                // "0 until": a phone whose clock was set back mustn't refuse every tap until it catches up.
+                if (now - (docked[playerId] ?: 0L) in 0 until DOUBLE_TAP_MS) return
                 docked[playerId] = now
                 applyScore(playerId, false)
             }
@@ -653,7 +666,10 @@ class Room(
                 // host tapped, so a double-tap can't take back two.
                 val round = s.round ?: return
                 if (msg.containsKey("of") && msg.num("of") != round.scored.size.toDouble()) return
+                val now = clock()
+                if (now - undoneAt in 0 until UNDO_AGAIN_MS) return
                 val last = round.scored.removeLastOrNull() ?: return
+                undoneAt = now
                 s.players.find { it.id == last.playerId }?.let { it.score -= last.points }
                 if (last.points < 0 && last.playerId != null) {
                     val left = (round.misses[last.playerId] ?: 0) - 1

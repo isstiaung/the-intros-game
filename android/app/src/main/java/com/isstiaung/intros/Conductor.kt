@@ -5,6 +5,7 @@ import android.content.Intent
 import android.media.session.MediaController
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import com.isstiaung.intros.engine.ClipEngine
 import com.isstiaung.intros.engine.Meter
 import com.isstiaung.intros.engine.MuteGuard
@@ -34,6 +35,8 @@ data class MusicStatus(
     val canSeek: Boolean = true,
     /** Something went wrong that the host should know about, in words. */
     val problem: String? = null,
+    /** Nobody has touched the game for a long while: the phone may sleep until they do. */
+    val letGo: Boolean = false,
 )
 
 /**
@@ -79,6 +82,21 @@ class Conductor(private val context: Context, private val hub: Hub) {
     @Volatile private var gameEpoch = 0
     /** The song playing whole at the reveal, to notice when the player moves past it. */
     @Volatile private var wholeTitle: String? = null
+    /** An ad came up behind that song. It plays out; the song after it mustn't. */
+    @Volatile private var adAfterWhole = false
+    /** Whether a meter has been tried since the microphone was allowed. On the engine thread. */
+    private var meterTried = false
+    /** Whether the service that keeps a game going with the screen off has started. On the engine thread. */
+    private var serviceUp = false
+    /** When the host last did anything in the game. */
+    @Volatile private var lastTouchAt = SystemClock.elapsedRealtime()
+    /**
+     * A game nobody has touched for this long is let go of: the party ended
+     * mid-song and the phone went into a pocket. Held on, it kept the phone
+     * awake all night, and paused the host's music the next time they played
+     * some. Any tap in the game takes hold again. A test shortens it.
+     */
+    @Volatile var letGoAfterMs = LET_GO_AFTER_MS
 
     init {
         // A game that died holding the phone's mute gives the sound back, once
@@ -102,6 +120,9 @@ class Conductor(private val context: Context, private val hub: Hub) {
             engine?.release()
             meter?.stop()
             armed = false
+            adAfterWhole = false
+            lastTouchAt = SystemClock.elapsedRealtime()
+            meterTried = micAllowed()
             val m = Meter().takeIf { it.start() }
             meter = m
             val e = ClipEngine(context, player, { pkg -> MediaAccess.players(context).firstOrNull { it.packageName == pkg } }, m, null) { event, detail ->
@@ -133,6 +154,8 @@ class Conductor(private val context: Context, private val hub: Hub) {
             engine?.release()
             engine = null
             armed = false
+            serviceUp = false
+            adAfterWhole = false
             meter?.stop()
             meter = null
             _status.value = MusicStatus()
@@ -140,10 +163,37 @@ class Conductor(private val context: Context, private val hub: Hub) {
         context.stopService(Intent(context, GameService::class.java))
     }
 
+    private fun micAllowed() =
+        context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    /**
+     * Starts the meter once the microphone is allowed. A host who picked their
+     * music app first and allowed the microphone afterwards played the whole
+     * night on rough timing, since the meter was only ever started with the
+     * app. Once per grant: a phone that won't meter isn't asked every clue.
+     * On the engine thread, between clues.
+     */
+    private fun ensureMeter() {
+        val e = engine ?: return
+        if (meter != null || meterTried || !micAllowed()) return
+        meterTried = true
+        val m = Meter().takeIf { it.start() } ?: return
+        meter = m
+        e.setMeter(m)
+        android.util.Log.i("Engine", "meter-started after the music app was picked")
+    }
+
     /* ------------------------------------------------------------------ */
 
     /** The room changed. Called on the room's thread with the host's view, for every change. */
     fun onView(view: RoomView) {
+        lastTouchAt = SystemClock.elapsedRealtime()
+        if (_status.value.letGo) _status.value = _status.value.copy(letGo = false)
+        follow(view)
+    }
+
+    /** Brings the music into line with the room. On the room's thread. */
+    private fun follow(view: RoomView) {
         val inGame = view.phase == Phase.LOADING || view.phase == Phase.ROUND || view.phase == Phase.REVEAL
         if (!inGame) gameEpoch++
         // The whole song ends before the engine lets go of the player: let go
@@ -186,10 +236,22 @@ class Conductor(private val context: Context, private val hub: Hub) {
         armed = on
         runCatching { e.setArmed(on) }
         if (on) {
-            androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, GameService::class.java))
+            startService()
         } else {
             context.stopService(Intent(context, GameService::class.java))
+            serviceUp = false
         }
+    }
+
+    /**
+     * Android refuses this when Intros isn't on screen. Thrown from here, it
+     * left the game stuck on "getting the next song" until the app was
+     * restarted; now tend() asks again until it's taken.
+     */
+    private fun startService() {
+        serviceUp = runCatching {
+            androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, GameService::class.java))
+        }.onFailure { android.util.Log.w("Conductor", "game service not started: $it") }.isSuccess
     }
 
     private fun playClip(gen: Long) {
@@ -218,6 +280,8 @@ class Conductor(private val context: Context, private val hub: Hub) {
         val index = round.index
         val stage = round.stage
         val take = round.take
+        adAfterWhole = false
+        ensureMeter()
         playingGen = gen
         _status.value = _status.value.copy(problem = null)
         try {
@@ -279,6 +343,8 @@ class Conductor(private val context: Context, private val hub: Hub) {
             return
         }
         setArmed(true)
+        adAfterWhole = false
+        ensureMeter()
         _status.value = _status.value.copy(cueing = true, problem = null)
         try {
             val cue = e.cueNext()
@@ -321,6 +387,7 @@ class Conductor(private val context: Context, private val hub: Hub) {
     /** The whole song for the room at the reveal, or stop it. */
     fun toggleWhole() {
         if (hub.demoing) return
+        lastTouchAt = SystemClock.elapsedRealtime()
         wholeWanted = !(wholeWanted || _status.value.playingWhole)
         val start = wholeWanted
         engineThread.execute {
@@ -352,11 +419,20 @@ class Conductor(private val context: Context, private val hub: Hub) {
      */
     private fun watchWhole() {
         val e = engine ?: return
+        if (adAfterWhole) {
+            // The ad is over. Left alone, the song behind it played to the room
+            // until the host tapped Next, with nothing on screen to stop it.
+            if (runCatching { e.isAd() }.getOrDefault(true)) return
+            adAfterWhole = false
+            runCatching { e.stopWhole() }
+            return
+        }
         val title = wholeTitle ?: return
         if (!_status.value.playingWhole || runCatching { e.title() }.getOrDefault(title) == title) return
         if (runCatching { e.isAd() }.getOrDefault(false)) {
             wholeTitle = null
             wholeWanted = false
+            adAfterWhole = true
             _status.value = _status.value.copy(playingWhole = false)
         } else {
             wholeWanted = false
@@ -367,12 +443,21 @@ class Conductor(private val context: Context, private val hub: Hub) {
     /** Between clues: keeps a paused player's session alive and the cued song at its start. */
     private fun tend() {
         val e = engine ?: return
+        ensureMeter()
+        if (armed && !serviceUp) startService()
         // A game left waiting for a song while access was gone: try again once it's back.
         if (!cueing && hub.host.view.value?.phase == Phase.LOADING && MediaAccess.granted(context)) {
-            hub.roomThread.execute { hub.host.view.value?.let { onView(it) } }
+            hub.roomThread.execute { hub.host.view.value?.let { follow(it) } }
             return
         }
-        if (!armed || playingGen >= 0 || cueing || _status.value.playingWhole) return
+        if (!armed || playingGen >= 0 || cueing || _status.value.playingWhole || adAfterWhole) return
+        if (SystemClock.elapsedRealtime() - lastTouchAt > letGoAfterMs) {
+            // The game stays as it is; the next tap in it takes hold again.
+            android.util.Log.i("Engine", "let-go nothing touched for ${letGoAfterMs / 60_000} min")
+            setArmed(false)
+            _status.value = _status.value.copy(letGo = true)
+            return
+        }
         if (!MediaAccess.granted(context)) {
             lostAccess()
             return
@@ -410,6 +495,10 @@ class Conductor(private val context: Context, private val hub: Hub) {
         problem == "interrupted:player-gone" -> "The music app closed. Open it, press play, then come back."
         problem.startsWith("interrupted") -> "Something else took the sound. Play the clue again."
         else -> "The clue didn't play properly. Try it again."
+    }
+
+    private companion object {
+        const val LET_GO_AFTER_MS = 60 * 60_000L
     }
 
     private fun cueProblem(problem: String): String = when (problem) {

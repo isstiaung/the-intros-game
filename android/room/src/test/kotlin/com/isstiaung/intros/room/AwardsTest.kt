@@ -67,6 +67,13 @@ class AwardsTest {
         assertNull(awards(four, listOf(won(null, 3_000))).of("Stumped the room"))
     }
 
+    @Test fun `a board of one wins no awards, since everyone would share them`() {
+        val songs = listOf(won("Dave", 3_000), won("Dave", 3_000), won("Dave", 3_000))
+        assertTrue(awards(listOf("Dave"), songs).none { it.who == "Dave" })
+        // With someone to beat, the same songs earn them.
+        assertEquals("Dave", awards(listOf("Dave", "Priya"), songs).of("Fastest ear")!!.who)
+    }
+
     @Test fun `a name no longer on the board wins nothing`() {
         assertNull(awards(four, listOf(won("Zoe", 3_000))).of("Fastest ear"))
     }

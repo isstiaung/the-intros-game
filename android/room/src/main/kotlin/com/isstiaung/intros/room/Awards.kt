@@ -28,7 +28,8 @@ fun awards(players: List<String>, songs: List<PlayedSong>): List<Award> {
         val top = tally.values.maxOrNull() ?: return null
         if (top < atLeast) return null
         val names = tally.filterValues { it == top }.keys.toList()
-        if (names.size > 2 || (names.size > 1 && names.size == players.size)) return null
+        // "Everyone" includes a board of one: its only player would win the lot.
+        if (names.size > 2 || names.size == players.size) return null
         return Award(title, names.joinToString(" and "), why(top) + if (names.size > 1) " each" else "")
     }
 

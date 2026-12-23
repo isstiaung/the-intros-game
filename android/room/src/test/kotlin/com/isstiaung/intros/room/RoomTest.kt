@@ -591,9 +591,41 @@ class RoomTest {
         host.say("""{"t":"undo","of":3}""")
         assertEquals(0, score("Priya"))
         assertEquals(-10, score("Dave"))
+        now += 2_000
         host.say("""{"t":"undo","of":2}""")
         assertEquals(-5, score("Dave"))
         assertEquals(1, room.state.round!!.misses.values.single())
+    }
+
+    @Test fun `a double-tap on undo takes back one, even once the screen has caught up`() {
+        val host = onePhoneRound()
+        host.scoring("dock", "Dave")
+        host.scoring("dock", "Priya")
+        now += 5_000
+        host.say("""{"t":"undo","of":2}""")
+        // The second tap of the pair: by now the button says there is one left to undo.
+        now += 200
+        host.say("""{"t":"undo","of":1}""")
+        assertEquals(0, score("Priya"))
+        assertEquals(-5, score("Dave"))
+        // A tap meant as a second undo comes later than that, and counts.
+        now += 1_000
+        host.say("""{"t":"undo","of":1}""")
+        assertEquals(0, score("Dave"))
+    }
+
+    @Test fun `a clock set back mid-game doesn't refuse the next wrong guess or undo`() {
+        val host = onePhoneRound()
+        host.scoring("dock", "Dave")
+        now += 5_000
+        host.say("""{"t":"undo","of":1}""")
+        host.scoring("dock", "Dave")
+        assertEquals(-5, score("Dave"))
+        now -= 3_600_000
+        host.scoring("dock", "Dave")
+        assertEquals(-10, score("Dave"))
+        host.say("""{"t":"undo","of":2}""")
+        assertEquals(-5, score("Dave"))
     }
 
     @Test fun `nobody got it can be taken back when somebody did`() {

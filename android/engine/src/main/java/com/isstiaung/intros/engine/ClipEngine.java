@@ -121,7 +121,8 @@ public final class ClipEngine {
   private final String pkg;
   private final String appLabel;
   private final AudioManager audio;
-  private final Meter meter;
+  /** Null until the host allows the microphone, which may be after the game has started. */
+  private volatile Meter meter;
   private final MuteGuard mute;
   /** The gate in use. Picked from the route unless the host fixed it, and picked again when the speaker changes. */
   private volatile Control control;
@@ -191,6 +192,8 @@ public final class ClipEngine {
 
   /** Where the song was when the last clue stopped, so carrying on picks up exactly there. */
   private volatile long stoppedAtPositionMs = -1;
+  /** How much of that clue had played by then, by the engine's own count. */
+  private volatile long stoppedCountedMs = -1;
 
   /** The stray guard's delayed unmute, kept so a clue opening the gate can cancel it. */
   private final Runnable strayUnmute = this::endStrayStop;
@@ -402,6 +405,15 @@ public final class ClipEngine {
         mute.unmute();
       }
     }
+  }
+
+  /**
+   * A meter started after the engine was: the host allowed the microphone
+   * once the music app was already picked. Call it between clues, on the
+   * game thread.
+   */
+  public void setMeter(Meter meter) {
+    this.meter = meter;
   }
 
   /** Something took the audio since the last clue started: a call, another app, the player closing. */
@@ -761,16 +773,19 @@ public final class ClipEngine {
           // room has heard its opening, so it can't be a clue. Skip it.
           continue;
         } else {
-          String before = title();
+          String before = songKey();
           if (!can(PlaybackState.ACTION_SKIP_TO_NEXT)) {
             // Not an ad and no skip on offer: the last song with repeat off, or a free tier's skip limit.
             cue.problem = onLastInQueue() ? "playlist-ended" : "no-skips-left";
             break;
           }
-          cue.lastSkipAt = SystemClock.elapsedRealtime();
-          controls.skipToNext();
-          cue.skips++;
-          boolean moved = waitFor(() -> !title().equals(before) || stateIs(PlaybackState.STATE_ERROR), 8000);
+          boolean moved = skipFrom(before, cue, 8000);
+          // The same recording twice running looks just like a skip that went
+          // nowhere. One more skip tells them apart: past the twin, or still stuck.
+          if (!moved && !stateIs(PlaybackState.STATE_ERROR) && !stateIs(PlaybackState.STATE_STOPPED)
+              && !stateIs(PlaybackState.STATE_NONE) && can(PlaybackState.ACTION_SKIP_TO_NEXT)) {
+            moved = skipFrom(before, cue, 4000);
+          }
           if (stateIs(PlaybackState.STATE_ERROR)) {
             cue.unplayable++;
             events.on("unplayable", errorMessage());
@@ -804,6 +819,7 @@ public final class ClipEngine {
         cue.artist = text(MediaMetadata.METADATA_KEY_ARTIST);
         played.add(song);
         cuedTitle = cue.title;
+        stoppedCountedMs = -1;
       }
       if (!cue.ok && cue.problem.isEmpty()) cue.problem = cue.repeats > 0 ? "all-played" : "no-song-found";
     } finally {
@@ -811,6 +827,27 @@ public final class ClipEngine {
     }
     cue.tookMs = SystemClock.elapsedRealtime() - t0;
     return cue;
+  }
+
+  /** Skips, and waits to see the player land on something else. False if it stayed where it was. */
+  private boolean skipFrom(String before, Cue cue, long waitMs) throws InterruptedException {
+    cue.lastSkipAt = SystemClock.elapsedRealtime();
+    controls.skipToNext();
+    cue.skips++;
+    return waitFor(() -> !songKey().equals(before) || stateIs(PlaybackState.STATE_ERROR), waitMs);
+  }
+
+  /**
+   * What tells one item in the player from the next. Not the title alone: two
+   * versions of a song next to each other share it, and the skip from one to
+   * the other was taken for a skip that went nowhere, which ended the game.
+   */
+  private String songKey() {
+    MediaMetadata md = player.getMetadata();
+    PlaybackState s = player.getPlaybackState();
+    String id = md == null ? null : md.getString(MediaMetadata.METADATA_KEY_MEDIA_ID);
+    return title() + "\u0001" + text(MediaMetadata.METADATA_KEY_ARTIST) + "\u0001" + text(MediaMetadata.METADATA_KEY_ALBUM)
+        + "\u0001" + (id == null ? "" : id) + "\u0001" + (s == null ? -1 : s.getActiveQueueItemId());
   }
 
   /** An ad is heard, never muted or skipped: the room waits it out like a commercial break. */
@@ -890,6 +927,11 @@ public final class ClipEngine {
     stopRequested = false;
     onPurpose = false;
     Clip clip = new Clip();
+    // The room stops its clock at the host's tap, but the sound already on its
+    // way to the speaker was heard as well. Carrying on from the room's figure
+    // played that much of the song again as new clue, every time a clue was
+    // paused; the engine's own count of what it played has it right.
+    if (fromMs > 0 && stoppedAtPositionMs >= 0 && stoppedCountedMs > fromMs) fromMs = Math.min(stoppedCountedMs, clipMs);
     clip.fromMs = fromMs;
     if (!alive() && !revive()) {
       clip.problem = "player-gone";
@@ -1022,6 +1064,7 @@ public final class ClipEngine {
       clip.ok = clip.problem.isEmpty();
       // Where the room stopped hearing the song, for a carry-on to pick up from.
       stoppedAtPositionMs = position();
+      stoppedCountedMs = counted;
       if (clip.ok && listener != null) listener.onClueEnd(clip);
     } finally {
       clip.closeAt = SystemClock.elapsedRealtime();

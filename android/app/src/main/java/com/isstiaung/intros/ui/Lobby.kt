@@ -108,7 +108,11 @@ private fun AddName(hub: Hub, view: RoomView, hostPlays: Boolean, onAdded: (Stri
         )
         Btn("Add", add, Modifier.fillMaxHeight(), kind = Kind.GO, enabled = !full && wanted.isNotEmpty() && twin == null)
     }
-    twin?.let { Text("${it.name} is already on the list.", style = Tiny) }
+    twin?.let {
+        // A quizmaster's own seat is off the board, so "already on the list" pointed at nothing.
+        val hidden = !hostPlays && it.id == view.hostId
+        Text(if (hidden) "${it.name} is your own name in this game. Add them under another name." else "${it.name} is already on the list.", style = Tiny)
+    }
 }
 
 /**

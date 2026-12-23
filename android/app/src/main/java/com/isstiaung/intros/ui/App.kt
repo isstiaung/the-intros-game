@@ -65,6 +65,8 @@ fun IntrosApp(hub: Hub, demoName: String? = null) {
                 stopOpen = false
             }
             BackHandler(enabled = stopOpen) { stopOpen = false }
+            // The lobby's board shows no score changes, so it never saw the wipe that led to it.
+            LaunchedEffect(v.phase) { if (v.phase == Phase.LOBBY) scores.forget() }
             // Each screen opens at its top: a new round opened at the reveal's scroll, its clock half off.
             LaunchedEffect("$phaseKey:$settings:$history") {
                 scroll.scrollTo(0)

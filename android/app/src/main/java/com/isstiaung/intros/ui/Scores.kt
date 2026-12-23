@@ -59,6 +59,15 @@ class ScoreMemory {
     internal val last = HashMap<String, Int>()
     internal val shown = mutableStateMapOf<String, Chip>()
     internal var seq = 0
+
+    /**
+     * The scores were wiped for a new night. Remembered, the last game's rose
+     * off the first song as a "−45" when only one or two players had scored.
+     */
+    fun forget() {
+        last.clear()
+        shown.clear()
+    }
 }
 
 val LocalScoreMemory = staticCompositionLocalOf { ScoreMemory() }
@@ -106,6 +115,8 @@ fun Scoreboard(
         return
     }
     FlowRow(
+        // Full width, or there is nothing to centre the tabs in: the row was only as wide as they were.
+        modifier = if (center) Modifier.fillMaxWidth() else Modifier,
         horizontalArrangement = Arrangement.spacedBy(10.dp, if (center) Alignment.CenterHorizontally else Alignment.Start),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         itemVerticalAlignment = Alignment.CenterVertically,

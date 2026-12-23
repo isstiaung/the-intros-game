@@ -127,7 +127,8 @@ private fun SongRow(n: Int, song: PlayedSong) {
                         append(" got it at $seconds")
                         song.points?.let { append(" · +$it") }
                     } else {
-                        append("Nobody got it, $seconds in")
+                        // Left without its answer: nobody failed to get it.
+                        append(if (song.skipped) "Skipped, $seconds in" else "Nobody got it, $seconds in")
                     }
                     if (song.misses.isNotEmpty()) {
                         append(" · ")
