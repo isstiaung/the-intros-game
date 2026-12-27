@@ -10,6 +10,11 @@ every time but never locks you out. The host taps the name of whoever got it,
 and the phone keeps score. Everything runs on one phone and works offline.
 Nobody else needs to install anything.
 
+https://github.com/user-attachments/assets/dd1c654d-1f3e-453e-b291-5b39fdfaa49f
+
+*A round from the first clue to the scores, in 37 seconds. The video has no
+sound; the words are on screen.*
+
 Inspired by the intros round on *Never Mind the Buzzcocks*.
 
 | Clip | A right answer is worth |
